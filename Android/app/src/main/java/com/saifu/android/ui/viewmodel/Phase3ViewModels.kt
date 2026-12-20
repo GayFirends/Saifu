@@ -1,0 +1,476 @@
+package com.saifu.android.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.saifu.android.system.WebDavSyncClient
+import com.saifu.domain.codec.BillImportParser
+import com.saifu.domain.codec.JsonBackupCodec
+import com.saifu.domain.model.Account
+import com.saifu.domain.model.BillParseResult
+import com.saifu.domain.model.Category
+import com.saifu.domain.model.CurrencyRate
+import com.saifu.domain.model.Ledger
+import com.saifu.domain.model.Transaction
+import com.saifu.domain.model.WebDavConfig
+import com.saifu.domain.repository.SaifuPreferences
+import com.saifu.domain.repository.SaifuRepository
+import com.saifu.domain.util.CurrencyConverter
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+// ---------------------------------------------------------------------------
+// 14. Multi-Ledger Management ViewModel (Phase 3)
+// ---------------------------------------------------------------------------
+
+data class LedgerManagementUiState(
+    val activeLedgers: List<Ledger> = emptyList(),
+    val archivedLedgers: List<Ledger> = emptyList(),
+    val activeLedgerId: Long = Transaction.DEFAULT_LEDGER_ID,
+    val transactionCounts: Map<Long, Int> = emptyMap(),
+    val currencies: List<CurrencyRate> = CurrencyConverter.defaultCurrencies(),
+    val message: String? = null
+)
+
+class LedgerManagementViewModel(
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences
+) : ViewModel() {
+
+    private val messageFlow = MutableStateFlow<String?>(null)
+
+    val uiState: StateFlow<LedgerManagementUiState> = combine(
+        repository.observeLedgers(includeArchived = true),
+        preferences.activeLedgerId,
+        repository.observeAllTransactions(),
+        repository.observeCurrencyRates(),
+        messageFlow
+    ) { ledgers, activeId, txs, rates, msg ->
+        val counts = txs.groupingBy { it.ledgerId }.eachCount()
+        LedgerManagementUiState(
+            activeLedgers = ledgers.filter { !it.isArchived },
+            archivedLedgers = ledgers.filter { it.isArchived },
+            activeLedgerId = activeId,
+            transactionCounts = counts,
+            currencies = rates.ifEmpty { CurrencyConverter.defaultCurrencies() },
+            message = msg
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LedgerManagementUiState())
+
+    fun clearMessage() {
+        messageFlow.value = null
+    }
+
+    fun selectLedger(ledgerId: Long) {
+        viewModelScope.launch {
+            preferences.setActiveLedgerId(ledgerId)
+            val name = uiState.value.activeLedgers.find { it.id == ledgerId }?.name ?: "账本"
+            messageFlow.value = "已切换至「$name」"
+        }
+    }
+
+    fun saveLedger(
+        existing: Ledger?,
+        name: String,
+        iconKey: String,
+        colorHex: String,
+        baseCurrencyCode: String,
+        onDone: () -> Unit = {}
+    ) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) {
+            messageFlow.value = "请输入账本名称"
+            return
+        }
+        viewModelScope.launch {
+            val ledger = if (existing != null) {
+                existing.copy(
+                    name = trimmed,
+                    iconKey = iconKey,
+                    colorHex = colorHex,
+                    baseCurrencyCode = baseCurrencyCode.uppercase()
+                )
+            } else {
+                Ledger(
+                    name = trimmed,
+                    iconKey = iconKey,
+                    colorHex = colorHex,
+                    baseCurrencyCode = baseCurrencyCode.uppercase(),
+                    sortOrder = uiState.value.activeLedgers.size + 1
+                )
+            }
+            repository.upsertLedger(ledger)
+            messageFlow.value = if (existing == null) "已创建账本「$trimmed」" else "已更新账本「$trimmed」"
+            onDone()
+        }
+    }
+
+    fun setArchived(ledgerId: Long, archived: Boolean) {
+        if (ledgerId == Transaction.DEFAULT_LEDGER_ID && archived) {
+            messageFlow.value = "默认日常账本不可归档"
+            return
+        }
+        viewModelScope.launch {
+            repository.setLedgerArchived(ledgerId, archived)
+            if (archived && uiState.value.activeLedgerId == ledgerId) {
+                preferences.setActiveLedgerId(Transaction.DEFAULT_LEDGER_ID)
+            }
+            messageFlow.value = if (archived) "已归档账本" else "已恢复账本"
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 15. Multi-Currency & Exchange Rates ViewModel (Phase 3)
+// ---------------------------------------------------------------------------
+
+data class CurrencyManagementUiState(
+    val rates: List<CurrencyRate> = emptyList(),
+    val message: String? = null
+)
+
+class CurrencyManagementViewModel(
+    private val repository: SaifuRepository
+) : ViewModel() {
+
+    private val messageFlow = MutableStateFlow<String?>(null)
+
+    val uiState: StateFlow<CurrencyManagementUiState> = combine(
+        repository.observeCurrencyRates(),
+        messageFlow
+    ) { rates, msg ->
+        CurrencyManagementUiState(
+            rates = rates.ifEmpty { CurrencyConverter.defaultCurrencies() },
+            message = msg
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CurrencyManagementUiState())
+
+    fun clearMessage() {
+        messageFlow.value = null
+    }
+
+    fun saveRate(code: String, displayName: String, symbol: String, rateToCny: Double, onDone: () -> Unit = {}) {
+        val normCode = code.trim().uppercase()
+        if (normCode.length != 3) {
+            messageFlow.value = "币种代码需为 3 位字母（如 USD、JPY）"
+            return
+        }
+        if (rateToCny <= 0.0) {
+            messageFlow.value = "汇率必须大于 0"
+            return
+        }
+        viewModelScope.launch {
+            repository.upsertCurrencyRate(
+                CurrencyRate(
+                    currencyCode = normCode,
+                    displayName = displayName.trim().ifBlank { normCode },
+                    symbol = symbol.trim().ifBlank { normCode },
+                    rateToCny = if (normCode == CurrencyConverter.DEFAULT_CURRENCY) 1.0 else rateToCny
+                )
+            )
+            messageFlow.value = "已更新 $normCode 汇率"
+            onDone()
+        }
+    }
+
+    fun resetDefaults() {
+        viewModelScope.launch {
+            repository.resetDefaultCurrencyRates(System.currentTimeMillis())
+            messageFlow.value = "已恢复内置默认参考汇率"
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 16. WeChat / Alipay Bill Import ViewModel (Phase 3)
+// ---------------------------------------------------------------------------
+
+data class BillImportUiState(
+    val accounts: List<Account> = emptyList(),
+    val ledgers: List<Ledger> = emptyList(),
+    val categories: List<Category> = emptyList(),
+    val targetAccountId: Long? = null,
+    val targetLedgerId: Long = Transaction.DEFAULT_LEDGER_ID,
+    val parseResult: BillParseResult? = null,
+    val selectedExternalIds: Set<String> = emptySet(),
+    val categoryOverrides: Map<String, Long?> = emptyMap(),
+    val isImporting: Boolean = false,
+    val message: String? = null
+)
+
+class BillImportViewModel(
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences
+) : ViewModel() {
+
+    private val parseResultFlow = MutableStateFlow<BillParseResult?>(null)
+    private val selectedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val categoryOverridesFlow = MutableStateFlow<Map<String, Long?>>(emptyMap())
+    private val targetAccountFlow = MutableStateFlow<Long?>(null)
+    private val targetLedgerFlow = MutableStateFlow<Long?>(null)
+    private val isImportingFlow = MutableStateFlow(false)
+    private val messageFlow = MutableStateFlow<String?>(null)
+
+    private val baseDataFlow = combine(
+        repository.observeAccounts(includeArchived = false),
+        repository.observeLedgers(includeArchived = false),
+        repository.observeCategories(includeArchived = false),
+        preferences.activeLedgerId
+    ) { accs, ledgers, cats, activeLedger -> Quadruple(accs, ledgers, cats, activeLedger) }
+
+    private val selectionFlow = combine(
+        parseResultFlow,
+        selectedIdsFlow,
+        categoryOverridesFlow,
+        targetAccountFlow,
+        targetLedgerFlow
+    ) { parse, selected, overrides, accId, ledgerId ->
+        BillSelectionState(parse, selected, overrides, accId, ledgerId)
+    }
+
+    val uiState: StateFlow<BillImportUiState> = combine(
+        baseDataFlow,
+        selectionFlow,
+        isImportingFlow,
+        messageFlow
+    ) { (accs, ledgers, cats, activeLedger), sel, importing, msg ->
+        BillImportUiState(
+            accounts = accs,
+            ledgers = ledgers,
+            categories = cats,
+            targetAccountId = sel.targetAccountId ?: accs.firstOrNull()?.id,
+            targetLedgerId = sel.targetLedgerId ?: activeLedger,
+            parseResult = sel.parseResult,
+            selectedExternalIds = sel.selectedIds,
+            categoryOverrides = sel.categoryOverrides,
+            isImporting = importing,
+            message = msg
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BillImportUiState())
+
+    fun clearMessage() {
+        messageFlow.value = null
+    }
+
+    fun selectTargetAccount(accountId: Long) {
+        targetAccountFlow.value = accountId
+    }
+
+    fun selectTargetLedger(ledgerId: Long) {
+        targetLedgerFlow.value = ledgerId
+    }
+
+    fun parseCsvText(rawText: String) {
+        viewModelScope.launch {
+            val categories = repository.observeCategories(includeArchived = false).first()
+            val existing = repository.observeAllTransactions().first()
+            val result = BillImportParser.parseCsv(
+                rawText = rawText,
+                categories = categories,
+                existingTransactions = existing
+            )
+            parseResultFlow.value = result
+            if (result.errorMessage != null) {
+                selectedIdsFlow.value = emptySet()
+                messageFlow.value = result.errorMessage
+            } else {
+                val newIds = result.items.filter { !it.isDuplicate }.map { it.externalId }.toSet()
+                selectedIdsFlow.value = newIds
+                messageFlow.value = "解析完成：共 ${result.items.size} 条，其中新增 ${newIds.size} 条，重复 ${result.duplicateCount} 条"
+            }
+        }
+    }
+
+    fun toggleItem(externalId: String) {
+        val current = selectedIdsFlow.value
+        selectedIdsFlow.value = if (externalId in current) current - externalId else current + externalId
+    }
+
+    fun overrideCategory(externalId: String, categoryId: Long?) {
+        categoryOverridesFlow.value = categoryOverridesFlow.value + (externalId to categoryId)
+    }
+
+    fun selectAllNew() {
+        val items = parseResultFlow.value?.items.orEmpty()
+        selectedIdsFlow.value = items.filter { !it.isDuplicate }.map { it.externalId }.toSet()
+    }
+
+    fun clearSelection() {
+        selectedIdsFlow.value = emptySet()
+    }
+
+    fun importSelected(onDone: () -> Unit = {}) {
+        val state = uiState.value
+        val accountId = state.targetAccountId
+        val items = state.parseResult?.items.orEmpty()
+            .filter { it.externalId in state.selectedExternalIds }
+        if (accountId == null) {
+            messageFlow.value = "请先选择入账账户"
+            return
+        }
+        if (items.isEmpty()) {
+            messageFlow.value = "请至少勾选 1 条待导入账单"
+            return
+        }
+        viewModelScope.launch {
+            isImportingFlow.value = true
+            try {
+                val now = System.currentTimeMillis()
+                val txs = items.map { item ->
+                    Transaction(
+                        ledgerId = state.targetLedgerId,
+                        type = item.type,
+                        amountCents = item.amountCents,
+                        currencyCode = "CNY",
+                        categoryId = if (item.externalId in state.categoryOverrides) {
+                            state.categoryOverrides[item.externalId]
+                        } else {
+                            item.suggestedCategoryId
+                        },
+                        accountId = accountId,
+                        occurredAtEpochMs = item.occurredAtEpochMs,
+                        note = item.note,
+                        externalId = item.externalId,
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now
+                    )
+                }
+                val imported = repository.importTransactionsBatch(txs)
+                messageFlow.value = "成功导入 $imported 笔账单并同步更新账户余额"
+                parseResultFlow.value = null
+                selectedIdsFlow.value = emptySet()
+                onDone()
+            } catch (e: Exception) {
+                messageFlow.value = e.message ?: "导入失败"
+            } finally {
+                isImportingFlow.value = false
+            }
+        }
+    }
+}
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+private data class BillSelectionState(
+    val parseResult: BillParseResult?,
+    val selectedIds: Set<String>,
+    val categoryOverrides: Map<String, Long?>,
+    val targetAccountId: Long?,
+    val targetLedgerId: Long?
+)
+
+// ---------------------------------------------------------------------------
+// 17. WebDAV Cloud Sync ViewModel (Phase 3)
+// ---------------------------------------------------------------------------
+
+data class WebDavSyncUiState(
+    val config: WebDavConfig = WebDavConfig(),
+    val isBusy: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false
+)
+
+class WebDavSyncViewModel(
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences
+) : ViewModel() {
+
+    private val isBusyFlow = MutableStateFlow(false)
+    private val statusFlow = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+
+    val uiState: StateFlow<WebDavSyncUiState> = combine(
+        preferences.webDavConfig,
+        isBusyFlow,
+        statusFlow
+    ) { config, busy, (msg, err) ->
+        WebDavSyncUiState(
+            config = config,
+            isBusy = busy,
+            statusMessage = msg,
+            isError = err
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WebDavSyncUiState())
+
+    fun clearStatus() {
+        statusFlow.value = null to false
+    }
+
+    fun saveConfig(config: WebDavConfig) {
+        viewModelScope.launch {
+            preferences.saveWebDavConfig(config)
+            statusFlow.value = "已保存 WebDAV 配置" to false
+        }
+    }
+
+    fun testConnection(config: WebDavConfig) {
+        viewModelScope.launch {
+            isBusyFlow.value = true
+            preferences.saveWebDavConfig(config)
+            val result = WebDavSyncClient.testConnection(config)
+            statusFlow.value = result.fold(
+                onSuccess = { msg -> msg to false },
+                onFailure = { e -> (e.message ?: "连接失败") to true }
+            )
+            isBusyFlow.value = false
+        }
+    }
+
+    fun pushToCloud(config: WebDavConfig) {
+        viewModelScope.launch {
+            isBusyFlow.value = true
+            preferences.saveWebDavConfig(config)
+            try {
+                val now = System.currentTimeMillis()
+                val startDay = preferences.budgetStartDay.first()
+                val snapshot = repository.createBackupSnapshot(now).copy(budgetStartDay = startDay)
+                val rawJson = JsonBackupCodec.encode(snapshot)
+                val uploadResult = WebDavSyncClient.uploadBackupJson(config, rawJson)
+                uploadResult.fold(
+                    onSuccess = {
+                        preferences.updateWebDavLastSync(now)
+                        statusFlow.value = "已成功上传最新全量备份至 WebDAV（含 ${snapshot.transactions.size} 笔流水）" to false
+                    },
+                    onFailure = { e ->
+                        statusFlow.value = (e.message ?: "上传失败") to true
+                    }
+                )
+            } catch (e: Exception) {
+                statusFlow.value = (e.message ?: "上传失败") to true
+            } finally {
+                isBusyFlow.value = false
+            }
+        }
+    }
+
+    fun pullFromCloud(config: WebDavConfig) {
+        viewModelScope.launch {
+            isBusyFlow.value = true
+            preferences.saveWebDavConfig(config)
+            val downloadResult = WebDavSyncClient.downloadBackupJson(config)
+            downloadResult.fold(
+                onSuccess = { rawJson ->
+                    val decoded = JsonBackupCodec.decode(rawJson)
+                    decoded.fold(
+                        onSuccess = { snapshot ->
+                            repository.restoreBackupSnapshot(snapshot)
+                            preferences.setBudgetStartDay(snapshot.budgetStartDay)
+                            preferences.updateWebDavLastSync(System.currentTimeMillis())
+                            statusFlow.value = "已从 WebDAV 恢复全量数据（${snapshot.transactions.size} 笔流水，Schema v${snapshot.schemaVersion}）" to false
+                        },
+                        onFailure = { e ->
+                            statusFlow.value = "云端备份解析失败：${e.message}" to true
+                        }
+                    )
+                },
+                onFailure = { e ->
+                    statusFlow.value = (e.message ?: "拉取失败") to true
+                }
+            )
+            isBusyFlow.value = false
+        }
+    }
+}

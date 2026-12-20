@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist wallet + coin emblem -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,36c0,-3.31 2.69,-6 6,-6h34c3.31,0 6,2.69 6,6v6H60c-4.42,0 -8,3.58 -8,8v8c0,4.42 3.58,8 8,8h16v6c0,3.31 -2.69,6 -6,6H36c-3.31,0 -6,-2.69 -6,-6V36z" />
+    <path
+        android:fillColor="#99F6E4"
+        android:pathData="M60,46h18c2.21,0 4,1.79 4,4v8c0,2.21 -1.79,4 -4,4H60c-2.21,0 -4,-1.79 -4,-4v-8c0,-2.21 1.79,-4 4,-4z" />
+    <path
+        android:fillColor="#0F766E"
+        android:pathData="M64,54m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+</vector>

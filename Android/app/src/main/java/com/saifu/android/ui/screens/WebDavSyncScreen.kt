@@ -1,0 +1,273 @@
+package com.saifu.android.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.saifu.android.system.WebDavAutoSyncWorker
+import com.saifu.android.ui.theme.LocalSaifuColors
+import com.saifu.android.ui.viewmodel.WebDavSyncViewModel
+import com.saifu.domain.model.WebDavConfig
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val SYNC_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WebDavSyncScreen(
+    viewModel: WebDavSyncViewModel,
+    onBack: () -> Unit
+) {
+    val state by viewModel.uiState.collectAsState()
+    val colors = LocalSaifuColors.current
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var serverUrl by remember(state.config.serverUrl) { mutableStateOf(state.config.serverUrl) }
+    var username by remember(state.config.username) { mutableStateOf(state.config.username) }
+    var password by remember(state.config.password) { mutableStateOf(state.config.password) }
+    var remoteFolder by remember(state.config.remoteFolder) { mutableStateOf(state.config.remoteFolder) }
+    var showPassword by remember { mutableStateOf(false) }
+    var showPullConfirm by remember { mutableStateOf(false) }
+    var autoSyncEnabled by remember { mutableStateOf(WebDavAutoSyncWorker.isEnabled(context)) }
+
+    fun currentConfig(): WebDavConfig = WebDavConfig(
+        serverUrl = serverUrl.trim(),
+        username = username.trim(),
+        password = password,
+        remoteFolder = remoteFolder.trim().ifBlank { "/Saifu" },
+        lastSyncEpochMs = state.config.lastSyncEpochMs
+    )
+
+    LaunchedEffect(state.statusMessage) {
+        state.statusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearStatus()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("WebDAV 云同步") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回")
+                    }
+                }
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.cardContainer)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV 服务，使用全量 JSON 快照进行多端备份与恢复。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.subtleText
+                    )
+                    OutlinedTextField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = { Text("服务器地址（如 https://dav.jianguoyun.com/dav）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("用户名 / 邮箱") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("应用密码") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "显示/隐藏密码"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = remoteFolder,
+                        onValueChange = { remoteFolder = it },
+                        label = { Text("远端目录（默认 /Saifu）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.saveConfig(currentConfig()) },
+                            enabled = !state.isBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("保存配置")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.testConnection(currentConfig()) },
+                            enabled = !state.isBusy && serverUrl.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("测试连接")
+                        }
+                    }
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.cardContainer)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    val lastSyncLabel = state.config.lastSyncEpochMs?.let { ms ->
+                        Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(SYNC_TIME_FMT)
+                    } ?: "尚未同步"
+                    Text(
+                        text = "上次同步：$lastSyncLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.subtleText
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("每日自动云备份", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "联网时每天后台自动上传最新全量快照",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.subtleText
+                            )
+                        }
+                        Switch(
+                            checked = autoSyncEnabled,
+                            onCheckedChange = { checked ->
+                                autoSyncEnabled = checked
+                                WebDavAutoSyncWorker.setEnabled(context, checked)
+                            }
+                        )
+                    }
+                    Button(
+                        onClick = { viewModel.pushToCloud(currentConfig()) },
+                        enabled = !state.isBusy && serverUrl.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (state.isBusy) "同步中..." else "上传到云端 (Push)")
+                    }
+                    OutlinedButton(
+                        onClick = { showPullConfirm = true },
+                        enabled = !state.isBusy && serverUrl.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("从云端拉取恢复 (Pull)")
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+
+    if (showPullConfirm) {
+        AlertDialog(
+            onDismissRequest = { showPullConfirm = false },
+            title = { Text("确认从云端恢复？") },
+            text = { Text("从云端拉取快照将覆盖本地所有账本与流水数据，建议先上传或本地导出备份。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPullConfirm = false
+                        viewModel.pullFromCloud(currentConfig())
+                    }
+                ) {
+                    Text("确认恢复")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPullConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+}

@@ -1,0 +1,1306 @@
+package com.saifu.android.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.saifu.domain.codec.CsvBackupCodec
+import com.saifu.domain.codec.JsonBackupCodec
+import com.saifu.domain.model.Account
+import com.saifu.domain.model.AccountType
+import com.saifu.domain.model.Budget
+import com.saifu.domain.model.BudgetPeriod
+import com.saifu.domain.model.BudgetProgress
+import com.saifu.domain.model.Category
+import com.saifu.domain.model.CategoryType
+import com.saifu.domain.model.CreditCardStatus
+import com.saifu.domain.model.CurrencyRate
+import com.saifu.domain.model.DailySummary
+import com.saifu.domain.model.DayTransactionGroup
+import com.saifu.domain.model.InstallmentStatus
+import com.saifu.domain.model.Ledger
+import com.saifu.domain.model.LedgerSummary
+import com.saifu.domain.model.NetWorthSummary
+import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SearchFilter
+import com.saifu.domain.model.StatisticsReport
+import com.saifu.domain.model.Tag
+import com.saifu.domain.model.ThemeMode
+import com.saifu.domain.model.Transaction
+import com.saifu.domain.model.TransactionDetail
+import com.saifu.domain.model.TransactionType
+import com.saifu.domain.repository.SaifuPreferences
+import com.saifu.domain.repository.SaifuRepository
+import com.saifu.domain.usecase.BalanceDeltaCalculator
+import com.saifu.domain.usecase.BudgetCycleCalculator
+import com.saifu.domain.usecase.CreditCardCalculator
+import com.saifu.domain.usecase.LedgerAnalytics
+import com.saifu.domain.util.ExpressionEvaluator
+import com.saifu.domain.util.MoneyFormatter
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+
+inline fun <reified VM : ViewModel> viewModelFactory(crossinline create: () -> VM): ViewModelProvider.Factory {
+    return object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = create() as T
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Ledger & Calendar ViewModel
+// ---------------------------------------------------------------------------
+
+data class LedgerUiState(
+    val yearMonth: YearMonth = YearMonth.now(),
+    val summary: LedgerSummary = LedgerSummary(0L, 0L, 0L, 0),
+    val dayGroups: List<DayTransactionGroup> = emptyList(),
+    val dailySummaries: Map<LocalDate, DailySummary> = emptyMap(),
+    val totalBudgetProgress: BudgetProgress? = null,
+    val budgetPeriod: BudgetPeriod = BudgetCycleCalculator.periodForAnchor(YearMonth.now(), 1),
+    val pendingReimbursementCount: Int = 0,
+    val pendingReimbursementCents: Long = 0L,
+    val activeLedger: Ledger? = null,
+    val activeLedgers: List<Ledger> = emptyList()
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LedgerViewModel(
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences,
+    private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) }
+) : ViewModel() {
+
+    private val selectedMonth = MutableStateFlow(YearMonth.from(todayProvider()))
+
+    val uiState: StateFlow<LedgerUiState> = combine(
+        selectedMonth,
+        preferences.budgetStartDay,
+        preferences.activeLedgerId
+    ) { ym, rawStartDay, activeLedgerId ->
+        Triple(ym, BudgetCycleCalculator.normalizeStartDay(rawStartDay), activeLedgerId)
+    }.flatMapLatest { (ym, startDay, activeLedgerId) ->
+        val (monthStartMs, monthEndMs) = LedgerAnalytics.monthRangeEpochMs(ym, zoneId)
+        val today = todayProvider()
+        val budgetPeriod = if (ym == YearMonth.from(today)) {
+            BudgetCycleCalculator.periodContaining(today, startDay)
+        } else {
+            BudgetCycleCalculator.periodForAnchor(ym, startDay)
+        }
+        val (budgetStartMs, budgetEndMs) = BudgetCycleCalculator.periodRangeEpochMs(budgetPeriod, zoneId)
+        val monthTxsFlow = repository.observeTransactionsInRange(monthStartMs, monthEndMs)
+        val budgetTxsFlow = if (budgetStartMs == monthStartMs && budgetEndMs == monthEndMs) {
+            monthTxsFlow
+        } else {
+            repository.observeTransactionsInRange(budgetStartMs, budgetEndMs)
+        }
+
+        val metadataFlow = combine(
+            repository.observeCategories(includeArchived = true),
+            repository.observeAccounts(includeArchived = true),
+            repository.observeTags(includeArchived = true),
+            repository.observeAllBudgets(),
+            repository.observeLedgers(includeArchived = false)
+        ) { cats, accs, tags, allBudgets, ledgers ->
+            LedgerMetadata(cats, accs, tags, allBudgets, ledgers)
+        }
+
+        combine(
+            monthTxsFlow,
+            budgetTxsFlow,
+            repository.observeAllTransactions(),
+            metadataFlow
+        ) { rawMonthTxs, rawBudgetTxs, rawAllTxs, meta ->
+            val monthTxs = rawMonthTxs.filter { it.ledgerId == activeLedgerId }
+            val budgetTxs = rawBudgetTxs.filter { it.ledgerId == activeLedgerId }
+            val allTxs = rawAllTxs.filter { it.ledgerId == activeLedgerId }
+            val details = LedgerAnalytics.toDetails(
+                transactions = monthTxs,
+                categories = meta.categories,
+                accounts = meta.accounts,
+                tags = meta.tags,
+                allTransactionsForLinking = allTxs
+            )
+            val summary = LedgerAnalytics.summarize(monthTxs)
+            val groups = LedgerAnalytics.groupByDay(details, zoneId)
+            val dailyMap = LedgerAnalytics.dailySummariesForMonth(monthTxs, ym, zoneId)
+            val resolvedBudgets = BudgetCycleCalculator.resolveEffectiveBudgets(
+                allBudgets = meta.allBudgets,
+                targetPeriodKey = budgetPeriod.periodKey
+            )
+            val totalBudget = LedgerAnalytics.calculateResolvedBudgetProgresses(
+                resolvedBudgets = resolvedBudgets,
+                transactionsInPeriod = budgetTxs,
+                categories = meta.categories
+            ).firstOrNull { it.budget.categoryId == null }
+            val reimbSummary = LedgerAnalytics.summarizeReimbursements(allTxs)
+            val currentLedger = meta.ledgers.firstOrNull { it.id == activeLedgerId }
+                ?: meta.ledgers.firstOrNull()
+            LedgerUiState(
+                yearMonth = ym,
+                summary = summary,
+                dayGroups = groups,
+                dailySummaries = dailyMap,
+                totalBudgetProgress = totalBudget,
+                budgetPeriod = budgetPeriod,
+                pendingReimbursementCount = reimbSummary.pendingCount,
+                pendingReimbursementCents = reimbSummary.pendingTotalCents,
+                activeLedger = currentLedger,
+                activeLedgers = meta.ledgers
+            )
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        LedgerUiState(
+            yearMonth = YearMonth.from(todayProvider()),
+            budgetPeriod = BudgetCycleCalculator.periodContaining(todayProvider(), 1)
+        )
+    )
+
+    fun previousMonth() {
+        selectedMonth.update { it.minusMonths(1) }
+    }
+
+    fun nextMonth() {
+        selectedMonth.update { it.plusMonths(1) }
+    }
+
+    fun selectMonth(yearMonth: YearMonth) {
+        selectedMonth.value = yearMonth
+    }
+
+    fun switchLedger(ledgerId: Long) {
+        viewModelScope.launch {
+            preferences.setActiveLedgerId(ledgerId)
+        }
+    }
+}
+
+private data class LedgerMetadata(
+    val categories: List<Category>,
+    val accounts: List<Account>,
+    val tags: List<Tag>,
+    val allBudgets: List<Budget>,
+    val ledgers: List<Ledger>
+)
+
+private data class AddEditRefData(
+    val categories: List<Category>,
+    val accounts: List<Account>,
+    val tags: List<Tag>,
+    val rates: List<CurrencyRate>
+)
+
+private data class SearchRefData(
+    val categories: List<Category>,
+    val accounts: List<Account>,
+    val tags: List<Tag>,
+    val activeLedgerId: Long
+)
+
+// ---------------------------------------------------------------------------
+// 2. Add / Edit Transaction ViewModel
+// ---------------------------------------------------------------------------
+
+data class AddEditUiState(
+    val transactionId: Long? = null,
+    val type: TransactionType = TransactionType.EXPENSE,
+    val amountExpression: String = "",
+    val selectedCategoryId: Long? = null,
+    val selectedAccountId: Long? = null,
+    val selectedToAccountId: Long? = null,
+    val occurredAtEpochMs: Long = System.currentTimeMillis(),
+    val note: String = "",
+    val selectedTagIds: List<Long> = emptyList(),
+    val attachmentPaths: List<String> = emptyList(),
+    val reimbursementStatus: ReimbursementStatus = ReimbursementStatus.NONE,
+    val reimbursedAtEpochMs: Long? = null,
+    val reimbursedAccountId: Long? = null,
+    val relatedTransactionId: Long? = null,
+    val recurringRuleId: Long? = null,
+    val installmentPlanId: Long? = null,
+    val ledgerId: Long = Transaction.DEFAULT_LEDGER_ID,
+    val currencyCode: String = "CNY",
+    val availableCurrencies: List<CurrencyRate> = emptyList(),
+    val activeCategories: List<Category> = emptyList(),
+    val activeAccounts: List<Account> = emptyList(),
+    val activeTags: List<Tag> = emptyList(),
+    val linkedOffsets: List<Transaction> = emptyList(),
+    val relatedOriginalTransaction: Transaction? = null,
+    val errorMessage: String? = null,
+    val statusMessage: String? = null,
+    val isSaving: Boolean = false
+) {
+    val isEditMode: Boolean get() = transactionId != null
+    val isRefundRecord: Boolean get() = type == TransactionType.REFUND
+    val hasPendingOperator: Boolean get() = ExpressionEvaluator.hasPendingOperator(amountExpression)
+    val evaluatedCents: Long? get() = ExpressionEvaluator.evaluateToCents(amountExpression)
+
+    val categoriesForCurrentType: List<Category>
+        get() = when (type) {
+            TransactionType.EXPENSE, TransactionType.REFUND ->
+                activeCategories.filter { it.type == CategoryType.EXPENSE }
+            TransactionType.INCOME ->
+                activeCategories.filter { it.type == CategoryType.INCOME }
+            TransactionType.TRANSFER -> emptyList()
+        }
+
+    val topLevelCategoriesForCurrentType: List<Category>
+        get() = categoriesForCurrentType.filter { it.parentId == null }
+
+    fun subCategoriesFor(parentId: Long): List<Category> =
+        categoriesForCurrentType.filter { it.parentId == parentId }
+
+    val selectedTopLevelCategoryId: Long?
+        get() {
+            val cid = selectedCategoryId ?: return null
+            val cat = categoriesForCurrentType.firstOrNull { it.id == cid } ?: return cid
+            return cat.parentId ?: cat.id
+        }
+
+    val refundedTotalCents: Long
+        get() = linkedOffsets.sumOf { it.amountCents }
+
+    val remainingRefundableCents: Long
+        get() = if (type == TransactionType.EXPENSE) {
+            ((evaluatedCents ?: 0L) - refundedTotalCents).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+}
+
+class AddEditTransactionViewModel(
+    private val repository: SaifuRepository,
+    private val editTransactionId: Long?,
+    private val presetType: TransactionType?,
+    private val presetDateEpochMs: Long?,
+    private val activeLedgerId: Long = Transaction.DEFAULT_LEDGER_ID
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(
+        AddEditUiState(
+            transactionId = editTransactionId,
+            type = presetType ?: TransactionType.EXPENSE,
+            occurredAtEpochMs = presetDateEpochMs ?: System.currentTimeMillis(),
+            ledgerId = activeLedgerId
+        )
+    )
+    val uiState: StateFlow<AddEditUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultSeedData(System.currentTimeMillis())
+
+            // Observe active categories, accounts, tags & currencies so newly added items appear immediately
+            launch {
+                combine(
+                    repository.observeCategories(includeArchived = false),
+                    repository.observeAccounts(includeArchived = false),
+                    repository.observeTags(includeArchived = false),
+                    repository.observeCurrencyRates()
+                ) { cats, accs, tags, rates ->
+                    AddEditRefData(cats, accs, tags, rates)
+                }.collect { (cats, accs, tags, rates) ->
+                    _uiState.update { state ->
+                        val matchingCats = when (state.type) {
+                            TransactionType.EXPENSE, TransactionType.REFUND ->
+                                cats.filter { it.type == CategoryType.EXPENSE }
+                            TransactionType.INCOME ->
+                                cats.filter { it.type == CategoryType.INCOME }
+                            TransactionType.TRANSFER -> emptyList()
+                        }
+                        val topLevelFirst = matchingCats.firstOrNull { it.parentId == null } ?: matchingCats.firstOrNull()
+                        val defaultCatId = state.selectedCategoryId
+                            ?.takeIf { id -> matchingCats.any { it.id == id } }
+                            ?: topLevelFirst?.id
+                        val defaultAccId = state.selectedAccountId ?: accs.firstOrNull()?.id
+                        val defaultToAccId = state.selectedToAccountId
+                            ?: accs.firstOrNull { it.id != defaultAccId }?.id
+                        state.copy(
+                            activeCategories = cats,
+                            activeAccounts = accs,
+                            activeTags = tags,
+                            availableCurrencies = rates,
+                            selectedCategoryId = if (state.type == TransactionType.TRANSFER) null else defaultCatId,
+                            selectedAccountId = defaultAccId,
+                            selectedToAccountId = defaultToAccId
+                        )
+                    }
+                }
+            }
+
+            if (editTransactionId != null) {
+                reloadExistingTransaction(editTransactionId)
+            }
+        }
+    }
+
+    private suspend fun reloadExistingTransaction(id: Long) {
+        val existing = repository.getTransactionById(id) ?: return
+        val offsets = if (existing.type == TransactionType.EXPENSE) {
+            repository.getLinkedRefunds(existing.id)
+        } else {
+            emptyList()
+        }
+        val orig = existing.relatedTransactionId?.let { repository.getTransactionById(it) }
+        _uiState.update { state ->
+            state.copy(
+                transactionId = existing.id,
+                type = existing.type,
+                amountExpression = MoneyFormatter.formatEditableYuan(existing.amountCents),
+                selectedCategoryId = existing.categoryId,
+                selectedAccountId = existing.accountId,
+                selectedToAccountId = existing.toAccountId,
+                occurredAtEpochMs = existing.occurredAtEpochMs,
+                note = existing.note,
+                selectedTagIds = existing.tagIds,
+                attachmentPaths = existing.attachmentPaths,
+                reimbursementStatus = existing.reimbursementStatus,
+                reimbursedAtEpochMs = existing.reimbursedAtEpochMs,
+                reimbursedAccountId = existing.reimbursedAccountId,
+                relatedTransactionId = existing.relatedTransactionId,
+                recurringRuleId = existing.recurringRuleId,
+                installmentPlanId = existing.installmentPlanId,
+                ledgerId = existing.ledgerId,
+                currencyCode = existing.currencyCode,
+                linkedOffsets = offsets,
+                relatedOriginalTransaction = orig
+            )
+        }
+    }
+
+    fun selectCurrency(code: String) {
+        _uiState.update { it.copy(currencyCode = code.trim().uppercase()) }
+    }
+
+    fun selectType(type: TransactionType) {
+        if (_uiState.value.isRefundRecord || type == TransactionType.REFUND) return
+        _uiState.update { state ->
+            val cats = when (type) {
+                TransactionType.EXPENSE -> state.activeCategories.filter { it.type == CategoryType.EXPENSE }
+                TransactionType.INCOME -> state.activeCategories.filter { it.type == CategoryType.INCOME }
+                TransactionType.TRANSFER, TransactionType.REFUND -> emptyList()
+            }
+            val topLevelFirst = cats.firstOrNull { it.parentId == null } ?: cats.firstOrNull()
+            val nextCatId = if (type == TransactionType.TRANSFER) {
+                null
+            } else {
+                state.selectedCategoryId?.takeIf { id -> cats.any { it.id == id } } ?: topLevelFirst?.id
+            }
+            val nextToAcc = if (type == TransactionType.TRANSFER) {
+                state.selectedToAccountId?.takeIf { it != state.selectedAccountId }
+                    ?: state.activeAccounts.firstOrNull { it.id != state.selectedAccountId }?.id
+            } else {
+                state.selectedToAccountId
+            }
+            val nextReimb = if (type == TransactionType.EXPENSE) {
+                state.reimbursementStatus
+            } else {
+                ReimbursementStatus.NONE
+            }
+            state.copy(
+                type = type,
+                selectedCategoryId = nextCatId,
+                selectedToAccountId = nextToAcc,
+                reimbursementStatus = nextReimb,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun selectCategory(categoryId: Long) {
+        _uiState.update { it.copy(selectedCategoryId = categoryId, errorMessage = null) }
+    }
+
+    fun selectAccount(accountId: Long) {
+        _uiState.update { state ->
+            val nextTo = if (state.type == TransactionType.TRANSFER && state.selectedToAccountId == accountId) {
+                state.activeAccounts.firstOrNull { it.id != accountId }?.id
+            } else {
+                state.selectedToAccountId
+            }
+            state.copy(selectedAccountId = accountId, selectedToAccountId = nextTo, errorMessage = null)
+        }
+    }
+
+    fun selectToAccount(accountId: Long) {
+        _uiState.update { it.copy(selectedToAccountId = accountId, errorMessage = null) }
+    }
+
+    fun swapTransferAccounts() {
+        _uiState.update { state ->
+            state.copy(
+                selectedAccountId = state.selectedToAccountId,
+                selectedToAccountId = state.selectedAccountId,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun setDate(epochMs: Long) {
+        _uiState.update { it.copy(occurredAtEpochMs = epochMs) }
+    }
+
+    fun setNote(note: String) {
+        _uiState.update { it.copy(note = note) }
+    }
+
+    fun toggleTag(tagId: Long) {
+        _uiState.update { state ->
+            val next = if (tagId in state.selectedTagIds) {
+                state.selectedTagIds - tagId
+            } else {
+                state.selectedTagIds + tagId
+            }
+            state.copy(selectedTagIds = next)
+        }
+    }
+
+    fun createAndSelectTag(name: String, colorHex: String = "#0F766E") {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            val id = repository.upsertTag(Tag(name = trimmed, colorHex = colorHex, sortOrder = 99))
+            _uiState.update { state ->
+                if (id in state.selectedTagIds) state else state.copy(selectedTagIds = state.selectedTagIds + id)
+            }
+        }
+    }
+
+    fun addAttachment(path: String) {
+        if (path.isBlank()) return
+        _uiState.update { state ->
+            if (path in state.attachmentPaths) state else state.copy(attachmentPaths = state.attachmentPaths + path)
+        }
+    }
+
+    fun removeAttachment(path: String) {
+        _uiState.update { state ->
+            state.copy(attachmentPaths = state.attachmentPaths.filterNot { it == path })
+        }
+    }
+
+    fun togglePendingReimbursement() {
+        _uiState.update { state ->
+            if (state.type != TransactionType.EXPENSE || state.reimbursementStatus == ReimbursementStatus.REIMBURSED) {
+                state
+            } else {
+                val next = if (state.reimbursementStatus == ReimbursementStatus.PENDING) {
+                    ReimbursementStatus.NONE
+                } else {
+                    ReimbursementStatus.PENDING
+                }
+                state.copy(reimbursementStatus = next)
+            }
+        }
+    }
+
+    fun addRefundForCurrentExpense(
+        amountCents: Long,
+        accountId: Long,
+        occurredAtEpochMs: Long,
+        note: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        val origId = _uiState.value.transactionId ?: return
+        viewModelScope.launch {
+            try {
+                repository.addRefundForExpense(
+                    originalTransactionId = origId,
+                    amountCents = amountCents,
+                    accountId = accountId,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                    note = note.trim()
+                )
+                reloadExistingTransaction(origId)
+                _uiState.update { it.copy(statusMessage = "已记录退款 ${MoneyFormatter.formatCents(amountCents)}", errorMessage = null) }
+                onSuccess()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "记录退款失败") }
+            }
+        }
+    }
+
+    fun markCurrentExpenseReimbursed(
+        targetAccountId: Long,
+        amountCents: Long,
+        occurredAtEpochMs: Long,
+        note: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
+        val origId = _uiState.value.transactionId ?: return
+        viewModelScope.launch {
+            try {
+                repository.markExpenseReimbursed(
+                    originalTransactionId = origId,
+                    targetAccountId = targetAccountId,
+                    reimbursedAmountCents = amountCents,
+                    occurredAtEpochMs = occurredAtEpochMs,
+                    note = note.trim()
+                )
+                reloadExistingTransaction(origId)
+                _uiState.update { it.copy(statusMessage = "已确认报销入账 ${MoneyFormatter.formatCents(amountCents)}", errorMessage = null) }
+                onSuccess()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "报销入账失败") }
+            }
+        }
+    }
+
+    fun deleteLinkedOffset(offsetTxId: Long) {
+        val origId = _uiState.value.transactionId ?: return
+        viewModelScope.launch {
+            try {
+                repository.deleteTransaction(offsetTxId)
+                reloadExistingTransaction(origId)
+                _uiState.update { it.copy(statusMessage = "已删除关联记录", errorMessage = null) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "删除失败") }
+            }
+        }
+    }
+
+    fun onDigit(digit: Char) {
+        _uiState.update {
+            it.copy(
+                amountExpression = ExpressionEvaluator.appendDigit(it.amountExpression, digit),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onDecimal() {
+        _uiState.update {
+            it.copy(
+                amountExpression = ExpressionEvaluator.appendDecimalPoint(it.amountExpression),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onOperator(op: Char) {
+        _uiState.update {
+            it.copy(
+                amountExpression = ExpressionEvaluator.appendOperator(it.amountExpression, op),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onBackspace() {
+        _uiState.update {
+            it.copy(
+                amountExpression = ExpressionEvaluator.backspace(it.amountExpression),
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onClear() {
+        _uiState.update { it.copy(amountExpression = "", errorMessage = null) }
+    }
+
+    fun onEvaluate() {
+        _uiState.update { state ->
+            val cents = ExpressionEvaluator.evaluateToCents(state.amountExpression)
+            if (cents == null || cents <= 0L) {
+                state.copy(errorMessage = "计算结果必须大于 0")
+            } else {
+                state.copy(
+                    amountExpression = MoneyFormatter.formatEditableYuan(cents),
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun save(continueAdding: Boolean, onSaved: () -> Unit) {
+        val state = _uiState.value
+        if (state.isSaving) return
+
+        val cents = ExpressionEvaluator.evaluateToCents(state.amountExpression)
+        if (cents == null || cents <= 0L) {
+            _uiState.update { it.copy(errorMessage = "请输入大于 0 的有效金额") }
+            return
+        }
+        val accountId = state.selectedAccountId ?: run {
+            _uiState.update { it.copy(errorMessage = "请选择账户") }
+            return
+        }
+        val tx = Transaction(
+            id = state.transactionId ?: 0L,
+            type = state.type,
+            amountCents = cents,
+            categoryId = if (state.type == TransactionType.TRANSFER) null else state.selectedCategoryId,
+            accountId = accountId,
+            toAccountId = if (state.type == TransactionType.TRANSFER) state.selectedToAccountId else null,
+            occurredAtEpochMs = state.occurredAtEpochMs,
+            note = state.note.trim(),
+            tagIds = state.selectedTagIds,
+            attachmentPaths = state.attachmentPaths,
+            reimbursementStatus = if (state.type == TransactionType.EXPENSE || state.type == TransactionType.REFUND) {
+                state.reimbursementStatus
+            } else {
+                ReimbursementStatus.NONE
+            },
+            reimbursedAtEpochMs = state.reimbursedAtEpochMs,
+            reimbursedAccountId = state.reimbursedAccountId,
+            relatedTransactionId = state.relatedTransactionId,
+            recurringRuleId = state.recurringRuleId,
+            installmentPlanId = state.installmentPlanId,
+            ledgerId = state.ledgerId,
+            currencyCode = state.currencyCode
+        )
+        val validationError = BalanceDeltaCalculator.validateTransaction(tx)
+        if (validationError != null) {
+            _uiState.update { it.copy(errorMessage = validationError) }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            try {
+                if (state.isEditMode) {
+                    repository.updateTransaction(tx)
+                    _uiState.update { it.copy(isSaving = false) }
+                    onSaved()
+                } else {
+                    repository.addTransaction(tx)
+                    if (continueAdding) {
+                        _uiState.update {
+                            it.copy(
+                                amountExpression = "",
+                                note = "",
+                                selectedTagIds = emptyList(),
+                                attachmentPaths = emptyList(),
+                                reimbursementStatus = ReimbursementStatus.NONE,
+                                occurredAtEpochMs = System.currentTimeMillis(),
+                                isSaving = false,
+                                errorMessage = null
+                            )
+                        }
+                        onSaved()
+                    } else {
+                        _uiState.update { it.copy(isSaving = false) }
+                        onSaved()
+                    }
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSaving = false, errorMessage = e.message ?: "保存失败") }
+            }
+        }
+    }
+
+    fun delete(onDeleted: () -> Unit) {
+        val id = _uiState.value.transactionId ?: return
+        viewModelScope.launch {
+            repository.deleteTransaction(id)
+            onDeleted()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Search & Filter ViewModel
+// ---------------------------------------------------------------------------
+
+data class SearchUiState(
+    val filter: SearchFilter = SearchFilter(),
+    val results: List<TransactionDetail> = emptyList(),
+    val summary: LedgerSummary = LedgerSummary(0L, 0L, 0L, 0),
+    val categories: List<Category> = emptyList(),
+    val accounts: List<Account> = emptyList(),
+    val tags: List<Tag> = emptyList()
+)
+
+class SearchViewModel(
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences? = null
+) : ViewModel() {
+
+    private val filterFlow = MutableStateFlow(SearchFilter())
+
+    private val refFlow = combine(
+        repository.observeCategories(includeArchived = true),
+        repository.observeAccounts(includeArchived = true),
+        repository.observeTags(includeArchived = true),
+        preferences?.activeLedgerId ?: MutableStateFlow(Transaction.DEFAULT_LEDGER_ID)
+    ) { cats, accs, tags, activeLedgerId ->
+        SearchRefData(cats, accs, tags, activeLedgerId)
+    }
+
+    val uiState: StateFlow<SearchUiState> = combine(
+        filterFlow,
+        repository.observeAllTransactions(),
+        refFlow
+    ) { filter, rawTxs, ref ->
+        val txs = if (preferences != null) rawTxs.filter { it.ledgerId == ref.activeLedgerId } else rawTxs
+        val details = LedgerAnalytics.toDetails(
+            transactions = txs,
+            categories = ref.categories,
+            accounts = ref.accounts,
+            tags = ref.tags,
+            allTransactionsForLinking = txs
+        )
+        val matched = LedgerAnalytics.filterTransactions(details, filter)
+        SearchUiState(
+            filter = filter,
+            results = matched,
+            summary = LedgerAnalytics.summarize(matched.map { it.transaction }),
+            categories = ref.categories.filter { !it.isArchived },
+            accounts = ref.accounts.filter { !it.isArchived },
+            tags = ref.tags.filter { !it.isArchived }
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchUiState())
+
+    fun setQuery(q: String) = filterFlow.update { it.copy(query = q) }
+    fun setType(type: TransactionType?) = filterFlow.update { it.copy(type = type, categoryId = null) }
+    fun setCategory(categoryId: Long?) = filterFlow.update { it.copy(categoryId = categoryId) }
+    fun setAccount(accountId: Long?) = filterFlow.update { it.copy(accountId = accountId) }
+    fun setTag(tagId: Long?) = filterFlow.update { it.copy(tagId = tagId) }
+    fun setReimbursementStatus(status: ReimbursementStatus?) =
+        filterFlow.update { it.copy(reimbursementStatus = status) }
+
+    fun resetFilters() {
+        filterFlow.value = SearchFilter()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Statistics ViewModel
+// ---------------------------------------------------------------------------
+
+enum class StatsPeriodMode { MONTHLY, YEARLY }
+
+data class StatisticsUiState(
+    val periodMode: StatsPeriodMode = StatsPeriodMode.MONTHLY,
+    val yearMonth: YearMonth = YearMonth.now(),
+    val year: Int = LocalDate.now().year,
+    val targetType: TransactionType = TransactionType.EXPENSE,
+    val groupByParentCategory: Boolean = true,
+    val report: StatisticsReport = StatisticsReport(0L, 0, 0L, emptyList(), emptyList()),
+    val periodDetails: List<TransactionDetail> = emptyList(),
+    val categoryMap: Map<Long, Category> = emptyMap()
+)
+
+private data class StatsQuery(
+    val periodMode: StatsPeriodMode = StatsPeriodMode.MONTHLY,
+    val yearMonth: YearMonth = YearMonth.now(),
+    val year: Int = LocalDate.now().year,
+    val targetType: TransactionType = TransactionType.EXPENSE,
+    val groupByParentCategory: Boolean = true
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class StatisticsViewModel(
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences? = null,
+    private val zoneId: ZoneId = ZoneId.systemDefault()
+) : ViewModel() {
+
+    private val queryFlow = MutableStateFlow(
+        StatsQuery(
+            yearMonth = YearMonth.now(zoneId),
+            year = LocalDate.now(zoneId).year
+        )
+    )
+
+    val uiState: StateFlow<StatisticsUiState> = combine(
+        queryFlow,
+        preferences?.activeLedgerId ?: MutableStateFlow(Transaction.DEFAULT_LEDGER_ID)
+    ) { q, activeLedgerId -> q to activeLedgerId }
+        .flatMapLatest { (q, activeLedgerId) ->
+            val (startMs, endMs) = when (q.periodMode) {
+                StatsPeriodMode.MONTHLY -> LedgerAnalytics.monthRangeEpochMs(q.yearMonth, zoneId)
+                StatsPeriodMode.YEARLY -> LedgerAnalytics.yearRangeEpochMs(q.year, zoneId)
+            }
+            combine(
+                repository.observeTransactionsInRange(startMs, endMs),
+                repository.observeCategories(includeArchived = true),
+                repository.observeAccounts(includeArchived = true),
+                repository.observeTags(includeArchived = true),
+                repository.observeAllTransactions()
+            ) { rawTxs, cats, accs, tags, rawAllTxs ->
+                val txs = if (preferences != null) rawTxs.filter { it.ledgerId == activeLedgerId } else rawTxs
+                val allTxs = if (preferences != null) rawAllTxs.filter { it.ledgerId == activeLedgerId } else rawAllTxs
+                val report = when (q.periodMode) {
+                    StatsPeriodMode.MONTHLY -> LedgerAnalytics.buildMonthlyStatistics(
+                        transactions = txs,
+                        categories = cats,
+                        yearMonth = q.yearMonth,
+                        targetType = q.targetType,
+                        zoneId = zoneId,
+                        groupByParentCategory = q.groupByParentCategory
+                    )
+                    StatsPeriodMode.YEARLY -> LedgerAnalytics.buildYearlyStatistics(
+                        transactions = txs,
+                        categories = cats,
+                        year = q.year,
+                        targetType = q.targetType,
+                        zoneId = zoneId,
+                        groupByParentCategory = q.groupByParentCategory
+                    )
+                }
+                val targetTxs = if (q.targetType == TransactionType.EXPENSE) {
+                    txs.filter { it.type == TransactionType.EXPENSE || it.type == TransactionType.REFUND }
+                } else {
+                    txs.filter { it.type == q.targetType }
+                }
+                val details = LedgerAnalytics.toDetails(
+                    transactions = targetTxs,
+                    categories = cats,
+                    accounts = accs,
+                    tags = tags,
+                    allTransactionsForLinking = allTxs
+                )
+                StatisticsUiState(
+                    periodMode = q.periodMode,
+                    yearMonth = q.yearMonth,
+                    year = q.year,
+                    targetType = q.targetType,
+                    groupByParentCategory = q.groupByParentCategory,
+                    report = report,
+                    periodDetails = details,
+                    categoryMap = cats.associateBy { it.id }
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatisticsUiState())
+
+    fun setPeriodMode(mode: StatsPeriodMode) = queryFlow.update { it.copy(periodMode = mode) }
+    fun setTargetType(type: TransactionType) = queryFlow.update { it.copy(targetType = type) }
+    fun setGroupByParentCategory(enabled: Boolean) = queryFlow.update { it.copy(groupByParentCategory = enabled) }
+    fun previousPeriod() = queryFlow.update {
+        if (it.periodMode == StatsPeriodMode.MONTHLY) it.copy(yearMonth = it.yearMonth.minusMonths(1))
+        else it.copy(year = it.year - 1)
+    }
+
+    fun nextPeriod() = queryFlow.update {
+        if (it.periodMode == StatsPeriodMode.MONTHLY) it.copy(yearMonth = it.yearMonth.plusMonths(1))
+        else it.copy(year = it.year + 1)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Assets ViewModel
+// ---------------------------------------------------------------------------
+
+data class AssetsUiState(
+    val netWorth: NetWorthSummary = NetWorthSummary(0L, 0L, 0L),
+    val assetAccounts: List<Account> = emptyList(),
+    val creditAccounts: List<Account> = emptyList(),
+    val archivedAccounts: List<Account> = emptyList(),
+    val creditCardStatuses: Map<Long, CreditCardStatus> = emptyMap(),
+    val activeInstallmentCount: Int = 0,
+    val pendingReimbursementCount: Int = 0
+)
+
+class AssetsViewModel(
+    private val repository: SaifuRepository,
+    private val todayProvider: () -> LocalDate = { LocalDate.now() }
+) : ViewModel() {
+
+    val uiState: StateFlow<AssetsUiState> = combine(
+        repository.observeAccounts(includeArchived = true),
+        repository.observeInstallmentPlans(),
+        repository.observeAllTransactions(),
+        repository.observeCurrencyRates()
+    ) { accounts, plans, allTxs, rates ->
+        val today = todayProvider()
+        val active = accounts.filter { !it.isArchived }
+        val archived = accounts.filter { it.isArchived }
+        val creditCards = active.filter { it.type == AccountType.CREDIT_CARD }
+        val statuses = creditCards.associate { acc ->
+            acc.id to CreditCardCalculator.computeStatus(acc, today)
+        }
+        val activeInstCount = plans.count { it.status == InstallmentStatus.ACTIVE }
+        val pendingReimbCount = LedgerAnalytics.summarizeReimbursements(allTxs).pendingCount
+        val rateMap = rates.associateBy { it.currencyCode }
+        AssetsUiState(
+            netWorth = BalanceDeltaCalculator.computeNetWorth(accounts, rates = rateMap),
+            assetAccounts = active.filter { it.type != AccountType.CREDIT_CARD },
+            creditAccounts = creditCards,
+            archivedAccounts = archived,
+            creditCardStatuses = statuses,
+            activeInstallmentCount = activeInstCount,
+            pendingReimbursementCount = pendingReimbCount
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AssetsUiState())
+
+    fun saveAccount(
+        existing: Account?,
+        name: String,
+        type: AccountType,
+        balanceCents: Long,
+        iconKey: String,
+        colorHex: String,
+        includeInNetWorth: Boolean,
+        creditLimitCents: Long? = null,
+        billingDay: Int? = null,
+        repaymentDay: Int? = null,
+        reminderEnabled: Boolean = false,
+        reminderDaysBefore: Int = 3
+    ) {
+        if (name.isBlank()) return
+        val isCredit = type == AccountType.CREDIT_CARD
+        val normalizedLimit = if (isCredit) creditLimitCents?.takeIf { it > 0L } else null
+        val normalizedBilling = if (isCredit) billingDay?.coerceIn(1, 31) else null
+        val normalizedRepay = if (isCredit) repaymentDay?.coerceIn(1, 31) else null
+        val normalizedRemind = isCredit && reminderEnabled
+        val normalizedDaysBefore = reminderDaysBefore.coerceIn(0, 15)
+
+        viewModelScope.launch {
+            val acc = if (existing != null) {
+                existing.copy(
+                    name = name.trim(),
+                    type = type,
+                    balanceCents = balanceCents,
+                    iconKey = iconKey,
+                    colorHex = colorHex,
+                    includeInNetWorth = includeInNetWorth,
+                    creditLimitCents = normalizedLimit,
+                    billingDay = normalizedBilling,
+                    repaymentDay = normalizedRepay,
+                    reminderEnabled = normalizedRemind,
+                    reminderDaysBefore = normalizedDaysBefore
+                )
+            } else {
+                Account(
+                    name = name.trim(),
+                    type = type,
+                    balanceCents = balanceCents,
+                    initialBalanceCents = balanceCents,
+                    iconKey = iconKey,
+                    colorHex = colorHex,
+                    includeInNetWorth = includeInNetWorth,
+                    sortOrder = 99,
+                    creditLimitCents = normalizedLimit,
+                    billingDay = normalizedBilling,
+                    repaymentDay = normalizedRepay,
+                    reminderEnabled = normalizedRemind,
+                    reminderDaysBefore = normalizedDaysBefore
+                )
+            }
+            repository.upsertAccount(acc)
+        }
+    }
+
+    fun setArchived(accountId: Long, archived: Boolean) {
+        viewModelScope.launch {
+            repository.setAccountArchived(accountId, archived)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Budget ViewModel
+// ---------------------------------------------------------------------------
+
+data class BudgetUiState(
+    val yearMonth: YearMonth = YearMonth.now(),
+    val budgetStartDay: Int = 1,
+    val budgetPeriod: BudgetPeriod = BudgetCycleCalculator.periodForAnchor(YearMonth.now(), 1),
+    val remainingDaysInPeriod: Int? = null,
+    val totalBudgetProgress: BudgetProgress? = null,
+    val categoryProgresses: List<BudgetProgress> = emptyList(),
+    val totalPeriodExpenseCents: Long = 0L,
+    val expenseCategories: List<Category> = emptyList()
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class BudgetViewModel(
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences,
+    initialAnchorMonth: YearMonth? = null,
+    private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) }
+) : ViewModel() {
+
+    private val selectedAnchorMonth = MutableStateFlow<YearMonth?>(initialAnchorMonth)
+
+    private val initialToday = todayProvider()
+    private val initialPeriod = if (initialAnchorMonth != null) {
+        BudgetCycleCalculator.periodForAnchor(initialAnchorMonth, 1)
+    } else {
+        BudgetCycleCalculator.periodContaining(initialToday, 1)
+    }
+
+    val uiState: StateFlow<BudgetUiState> = combine(
+        selectedAnchorMonth,
+        preferences.budgetStartDay
+    ) { anchor, rawStartDay ->
+        val startDay = BudgetCycleCalculator.normalizeStartDay(rawStartDay)
+        val today = todayProvider()
+        val period = if (anchor != null) {
+            BudgetCycleCalculator.periodForAnchor(anchor, startDay)
+        } else {
+            BudgetCycleCalculator.periodContaining(today, startDay)
+        }
+        Triple(startDay, period, today)
+    }.flatMapLatest { (startDay, period, today) ->
+        val (startMs, endMs) = BudgetCycleCalculator.periodRangeEpochMs(period, zoneId)
+        val anchorYm = YearMonth.parse(period.periodKey)
+        combine(
+            repository.observeAllBudgets(),
+            repository.observeTransactionsInRange(startMs, endMs),
+            repository.observeCategories(includeArchived = true)
+        ) { allBudgets, txs, cats ->
+            val resolvedBudgets = BudgetCycleCalculator.resolveEffectiveBudgets(
+                allBudgets = allBudgets,
+                targetPeriodKey = period.periodKey
+            )
+            val progresses = LedgerAnalytics.calculateResolvedBudgetProgresses(
+                resolvedBudgets = resolvedBudgets,
+                transactionsInPeriod = txs,
+                categories = cats
+            )
+            val totalExpense = LedgerAnalytics.summarize(txs).totalExpenseCents
+            BudgetUiState(
+                yearMonth = anchorYm,
+                budgetStartDay = startDay,
+                budgetPeriod = period,
+                remainingDaysInPeriod = BudgetCycleCalculator.remainingDaysInclusive(period, today),
+                totalBudgetProgress = progresses.firstOrNull { it.budget.categoryId == null },
+                categoryProgresses = progresses.filter { it.budget.categoryId != null },
+                totalPeriodExpenseCents = totalExpense,
+                expenseCategories = cats.filter { !it.isArchived && it.type == CategoryType.EXPENSE }
+            )
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        BudgetUiState(
+            yearMonth = YearMonth.parse(initialPeriod.periodKey),
+            budgetStartDay = 1,
+            budgetPeriod = initialPeriod,
+            remainingDaysInPeriod = BudgetCycleCalculator.remainingDaysInclusive(initialPeriod, initialToday)
+        )
+    )
+
+    private suspend fun resolveTargetPeriodKey(): String {
+        val anchor = selectedAnchorMonth.value
+        if (anchor != null) return anchor.toString()
+        val startDay = BudgetCycleCalculator.normalizeStartDay(preferences.budgetStartDay.first())
+        return BudgetCycleCalculator.periodContaining(todayProvider(), startDay).periodKey
+    }
+
+    fun previousPeriod() {
+        viewModelScope.launch {
+            val base = selectedAnchorMonth.value ?: YearMonth.parse(resolveTargetPeriodKey())
+            selectedAnchorMonth.value = base.minusMonths(1)
+        }
+    }
+
+    fun nextPeriod() {
+        viewModelScope.launch {
+            val base = selectedAnchorMonth.value ?: YearMonth.parse(resolveTargetPeriodKey())
+            selectedAnchorMonth.value = base.plusMonths(1)
+        }
+    }
+
+    fun jumpToCurrentPeriod() {
+        selectedAnchorMonth.value = null
+    }
+
+    fun setBudgetStartDay(day: Int) {
+        val normalized = BudgetCycleCalculator.normalizeStartDay(day)
+        viewModelScope.launch {
+            preferences.setBudgetStartDay(normalized)
+            selectedAnchorMonth.value = null
+        }
+    }
+
+    fun saveBudget(categoryId: Long?, limitCents: Long) {
+        if (limitCents <= 0L) return
+        viewModelScope.launch {
+            val periodKey = resolveTargetPeriodKey()
+            repository.upsertBudget(
+                Budget(
+                    yearMonth = periodKey,
+                    categoryId = categoryId,
+                    limitCents = limitCents
+                )
+            )
+        }
+    }
+
+    fun clearBudget(categoryId: Long?) {
+        viewModelScope.launch {
+            val periodKey = resolveTargetPeriodKey()
+            repository.clearBudgetForPeriod(periodKey, categoryId)
+        }
+    }
+
+    fun resetBudgetOverride(categoryId: Long?) {
+        viewModelScope.launch {
+            val periodKey = resolveTargetPeriodKey()
+            repository.resetBudgetOverride(periodKey, categoryId)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Category Management ViewModel
+// ---------------------------------------------------------------------------
+
+data class CategoryManagementUiState(
+    val selectedType: CategoryType = CategoryType.EXPENSE,
+    val activeCategories: List<Category> = emptyList(),
+    val archivedCategories: List<Category> = emptyList()
+) {
+    val topLevelActiveCategories: List<Category>
+        get() = activeCategories.filter { it.parentId == null }
+
+    val childrenByParentId: Map<Long, List<Category>>
+        get() = activeCategories.filter { it.parentId != null }.groupBy { it.parentId!! }
+}
+
+class CategoryManagementViewModel(
+    private val repository: SaifuRepository
+) : ViewModel() {
+
+    private val selectedType = MutableStateFlow(CategoryType.EXPENSE)
+
+    val uiState: StateFlow<CategoryManagementUiState> = combine(
+        selectedType,
+        repository.observeCategories(includeArchived = true)
+    ) { type, all ->
+        val filtered = all.filter { it.type == type }
+        CategoryManagementUiState(
+            selectedType = type,
+            activeCategories = filtered.filter { !it.isArchived },
+            archivedCategories = filtered.filter { it.isArchived }
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CategoryManagementUiState())
+
+    fun selectType(type: CategoryType) {
+        selectedType.value = type
+    }
+
+    fun saveCategory(
+        existing: Category?,
+        name: String,
+        type: CategoryType,
+        iconKey: String,
+        colorHex: String,
+        parentId: Long? = null
+    ) {
+        if (name.isBlank()) return
+        val currentState = uiState.value
+        val validParentId = parentId?.takeIf { pid ->
+            if (existing != null && pid == existing.id) return@takeIf false
+            // Prevent making a parent category that already has children into a sub-category
+            if (existing != null && currentState.childrenByParentId[existing.id].orEmpty().isNotEmpty()) {
+                return@takeIf false
+            }
+            currentState.topLevelActiveCategories.any { it.id == pid }
+        }
+        viewModelScope.launch {
+            val cat = if (existing != null) {
+                existing.copy(
+                    name = name.trim(),
+                    iconKey = iconKey,
+                    colorHex = colorHex,
+                    parentId = validParentId
+                )
+            } else {
+                Category(
+                    name = name.trim(),
+                    type = type,
+                    iconKey = iconKey,
+                    colorHex = colorHex,
+                    parentId = validParentId,
+                    isSystem = false,
+                    sortOrder = 99
+                )
+            }
+            repository.upsertCategory(cat)
+        }
+    }
+
+    fun setArchived(categoryId: Long, archived: Boolean) {
+        viewModelScope.launch {
+            repository.setCategoryArchived(categoryId, archived)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Settings & Backup ViewModel
+// ---------------------------------------------------------------------------
+
+class SettingsViewModel(
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences
+) : ViewModel() {
+
+    val themeMode: StateFlow<ThemeMode> = preferences.themeMode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ThemeMode.SYSTEM)
+
+    val budgetStartDay: StateFlow<Int> = preferences.budgetStartDay
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BudgetCycleCalculator.MIN_START_DAY)
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { preferences.setThemeMode(mode) }
+    }
+
+    fun setBudgetStartDay(day: Int) {
+        viewModelScope.launch { preferences.setBudgetStartDay(day) }
+    }
+
+    suspend fun generateCsvExport(): String {
+        val snapshot = repository.createBackupSnapshot(System.currentTimeMillis())
+        return CsvBackupCodec.exportTransactionsCsv(
+            transactions = snapshot.transactions,
+            categories = snapshot.categories,
+            accounts = snapshot.accounts,
+            tags = snapshot.tags
+        )
+    }
+
+    suspend fun generateJsonBackup(): String {
+        val startDay = BudgetCycleCalculator.normalizeStartDay(preferences.budgetStartDay.first())
+        val snapshot = repository.createBackupSnapshot(System.currentTimeMillis())
+            .copy(budgetStartDay = startDay)
+        return JsonBackupCodec.encode(snapshot)
+    }
+
+    suspend fun restoreJsonBackup(rawJson: String): Result<Int> {
+        val decoded = JsonBackupCodec.decode(rawJson)
+        return decoded.mapCatching { snapshot ->
+            repository.restoreBackupSnapshot(snapshot)
+            preferences.setBudgetStartDay(snapshot.budgetStartDay)
+            snapshot.transactions.size
+        }
+    }
+
+    suspend fun loadDemoData() {
+        repository.loadDemoData(System.currentTimeMillis())
+    }
+
+    suspend fun clearAllRecords() {
+        repository.clearAllTransactionsAndBudgets()
+    }
+}

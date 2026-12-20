@@ -1,0 +1,847 @@
+package com.saifu.android.data.repository
+
+import androidx.room.withTransaction
+import com.saifu.android.data.local.SaifuDatabase
+import com.saifu.android.data.local.toDomain
+import com.saifu.android.data.local.toEntity
+import com.saifu.domain.model.Account
+import com.saifu.domain.model.BackupSnapshot
+import com.saifu.domain.model.Budget
+import com.saifu.domain.model.Category
+import com.saifu.domain.model.CurrencyRate
+import com.saifu.domain.model.InstallmentPlan
+import com.saifu.domain.model.InstallmentStatus
+import com.saifu.domain.model.Ledger
+import com.saifu.domain.model.RecurringRule
+import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.Tag
+import com.saifu.domain.model.Transaction
+import com.saifu.domain.model.TransactionType
+import com.saifu.domain.repository.SaifuRepository
+import com.saifu.domain.seed.DefaultSeedData
+import com.saifu.domain.usecase.BalanceDeltaCalculator
+import com.saifu.domain.usecase.InstallmentCalculator
+import com.saifu.domain.usecase.RecurringScheduleCalculator
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import java.time.ZoneId
+
+class RoomSaifuRepository(
+    private val db: SaifuDatabase
+) : SaifuRepository {
+
+    private val accountDao = db.accountDao()
+    private val categoryDao = db.categoryDao()
+    private val tagDao = db.tagDao()
+    private val transactionDao = db.transactionDao()
+    private val budgetDao = db.budgetDao()
+    private val recurringRuleDao = db.recurringRuleDao()
+    private val installmentPlanDao = db.installmentPlanDao()
+    private val ledgerDao = db.ledgerDao()
+    private val currencyRateDao = db.currencyRateDao()
+
+    override fun observeAccounts(includeArchived: Boolean): Flow<List<Account>> {
+        val flow = if (includeArchived) accountDao.observeAll() else accountDao.observeActive()
+        return flow.map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeCategories(includeArchived: Boolean): Flow<List<Category>> {
+        val flow = if (includeArchived) categoryDao.observeAll() else categoryDao.observeActive()
+        return flow.map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeTags(includeArchived: Boolean): Flow<List<Tag>> {
+        val flow = if (includeArchived) tagDao.observeAll() else tagDao.observeActive()
+        return flow.map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeLedgers(includeArchived: Boolean): Flow<List<Ledger>> {
+        val flow = if (includeArchived) ledgerDao.observeAll() else ledgerDao.observeActive()
+        return flow.map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeCurrencyRates(): Flow<List<CurrencyRate>> {
+        return currencyRateDao.observeAll().map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeAllTransactions(): Flow<List<Transaction>> {
+        return transactionDao.observeAll().map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeTransactionsInRange(
+        startEpochMs: Long,
+        endExclusiveEpochMs: Long
+    ): Flow<List<Transaction>> {
+        return transactionDao.observeInRange(startEpochMs, endExclusiveEpochMs)
+            .map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeBudgetsForMonth(yearMonth: String): Flow<List<Budget>> {
+        return budgetDao.observeForMonth(yearMonth).map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeAllBudgets(): Flow<List<Budget>> {
+        return budgetDao.observeAll().map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeRecurringRules(): Flow<List<RecurringRule>> {
+        return recurringRuleDao.observeAll().map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeInstallmentPlans(): Flow<List<InstallmentPlan>> {
+        return installmentPlanDao.observeAll().map { list -> list.map { it.toDomain() } }
+    }
+
+    override suspend fun getTransactionById(id: Long): Transaction? =
+        transactionDao.getById(id)?.toDomain()
+
+    override suspend fun getAccountById(id: Long): Account? =
+        accountDao.getById(id)?.toDomain()
+
+    override suspend fun getCategoryById(id: Long): Category? =
+        categoryDao.getById(id)?.toDomain()
+
+    override suspend fun getLinkedRefunds(originalTransactionId: Long): List<Transaction> =
+        transactionDao.getByRelatedTransactionId(originalTransactionId).map { it.toDomain() }
+
+    override suspend fun addTransaction(transaction: Transaction): Long {
+        val err = BalanceDeltaCalculator.validateTransaction(transaction)
+        require(err == null) { err ?: "无效账单" }
+        val now = System.currentTimeMillis()
+        val prepared = transaction.copy(
+            createdAtEpochMs = if (transaction.createdAtEpochMs == 0L) now else transaction.createdAtEpochMs,
+            updatedAtEpochMs = now
+        )
+        return db.withTransaction {
+            val insertedId = transactionDao.insert(prepared.toEntity())
+            for ((accountId, delta) in BalanceDeltaCalculator.deltasForInsert(prepared)) {
+                accountDao.adjustBalance(accountId, delta, now)
+            }
+            insertedId
+        }
+    }
+
+    override suspend fun updateTransaction(transaction: Transaction) {
+        val err = BalanceDeltaCalculator.validateTransaction(transaction)
+        require(err == null) { err ?: "无效账单" }
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val existing = transactionDao.getById(transaction.id)?.toDomain()
+                ?: throw IllegalArgumentException("账单不存在: ${transaction.id}")
+            if (transaction.type == TransactionType.REFUND && transaction.relatedTransactionId != null) {
+                val orig = transactionDao.getById(transaction.relatedTransactionId!!)?.toDomain()
+                    ?: throw IllegalArgumentException("原支出账单不存在")
+                val siblings = transactionDao.getByRelatedTransactionId(orig.id).map { it.toDomain() }
+                val offsetErr = BalanceDeltaCalculator.validateRefundOffset(
+                    originalExpense = orig,
+                    existingOffsets = siblings,
+                    newOffsetAmountCents = transaction.amountCents,
+                    excludeOffsetId = transaction.id
+                )
+                require(offsetErr == null) { offsetErr ?: "退款金额无效" }
+            }
+            val updated = transaction.copy(
+                createdAtEpochMs = existing.createdAtEpochMs,
+                updatedAtEpochMs = now
+            )
+            val deltas = BalanceDeltaCalculator.deltasForUpdate(existing, updated)
+            transactionDao.update(updated.toEntity())
+            for ((accountId, delta) in deltas) {
+                accountDao.adjustBalance(accountId, delta, now)
+            }
+            // If an expense's category changed, propagate to linked refunds so category offset stays aligned
+            if (existing.type == TransactionType.EXPENSE && updated.type == TransactionType.EXPENSE && existing.categoryId != updated.categoryId) {
+                val linked = transactionDao.getByRelatedTransactionId(updated.id)
+                for (child in linked) {
+                    transactionDao.update(child.copy(categoryId = updated.categoryId, updatedAtEpochMs = now))
+                }
+            }
+        }
+    }
+
+    override suspend fun deleteTransaction(transactionId: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val existing = transactionDao.getById(transactionId)?.toDomain() ?: return@withTransaction
+
+            // 1. If deleting an expense, cascade-delete any linked refunds/reimbursements and revert their balances
+            if (existing.type == TransactionType.EXPENSE) {
+                val linked = transactionDao.getByRelatedTransactionId(transactionId).map { it.toDomain() }
+                for (child in linked) {
+                    transactionDao.deleteById(child.id)
+                    for ((accountId, delta) in BalanceDeltaCalculator.deltasForDelete(child)) {
+                        accountDao.adjustBalance(accountId, delta, now)
+                    }
+                }
+            }
+
+            // 2. Delete the target transaction and revert its balance deltas
+            val deltas = BalanceDeltaCalculator.deltasForDelete(existing)
+            transactionDao.deleteById(transactionId)
+            for ((accountId, delta) in deltas) {
+                accountDao.adjustBalance(accountId, delta, now)
+            }
+
+            // 3. If deleting a reimbursement inflow, revert original expense status back to PENDING
+            if (existing.isReimbursementInflow && existing.relatedTransactionId != null) {
+                val orig = transactionDao.getById(existing.relatedTransactionId!!)?.toDomain()
+                if (orig != null && orig.reimbursementStatus == ReimbursementStatus.REIMBURSED) {
+                    val remainingReimbInflows = transactionDao
+                        .getByRelatedTransactionId(orig.id)
+                        .map { it.toDomain() }
+                        .any { it.isReimbursementInflow }
+                    if (!remainingReimbInflows) {
+                        transactionDao.update(
+                            orig.copy(
+                                reimbursementStatus = ReimbursementStatus.PENDING,
+                                reimbursedAtEpochMs = null,
+                                reimbursedAccountId = null,
+                                updatedAtEpochMs = now
+                            ).toEntity()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun addRefundForExpense(
+        originalTransactionId: Long,
+        amountCents: Long,
+        accountId: Long,
+        occurredAtEpochMs: Long,
+        note: String
+    ): Long {
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val original = transactionDao.getById(originalTransactionId)?.toDomain()
+                ?: throw IllegalArgumentException("原支出账单不存在")
+            val existingOffsets = transactionDao.getByRelatedTransactionId(originalTransactionId).map { it.toDomain() }
+            val err = BalanceDeltaCalculator.validateRefundOffset(
+                originalExpense = original,
+                existingOffsets = existingOffsets,
+                newOffsetAmountCents = amountCents
+            )
+            require(err == null) { err ?: "退款校验失败" }
+
+            val refundNote = note.trim().ifEmpty {
+                if (original.note.isNotBlank()) "退款：${original.note}" else "关联退款"
+            }
+            val refundTx = Transaction(
+                type = TransactionType.REFUND,
+                amountCents = amountCents,
+                currencyCode = original.currencyCode,
+                categoryId = original.categoryId,
+                accountId = accountId,
+                occurredAtEpochMs = occurredAtEpochMs,
+                note = refundNote,
+                tagIds = original.tagIds,
+                reimbursementStatus = ReimbursementStatus.NONE,
+                relatedTransactionId = original.id,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
+            )
+            val id = transactionDao.insert(refundTx.toEntity())
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(refundTx)) {
+                accountDao.adjustBalance(accId, delta, now)
+            }
+            id
+        }
+    }
+
+    override suspend fun markExpenseReimbursed(
+        originalTransactionId: Long,
+        targetAccountId: Long,
+        reimbursedAmountCents: Long,
+        occurredAtEpochMs: Long,
+        note: String
+    ): Long {
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val original = transactionDao.getById(originalTransactionId)?.toDomain()
+                ?: throw IllegalArgumentException("原支出账单不存在")
+            val existingOffsets = transactionDao.getByRelatedTransactionId(originalTransactionId).map { it.toDomain() }
+            val err = BalanceDeltaCalculator.validateRefundOffset(
+                originalExpense = original,
+                existingOffsets = existingOffsets,
+                newOffsetAmountCents = reimbursedAmountCents
+            )
+            require(err == null) { err ?: "报销金额校验失败" }
+
+            val updatedOriginal = original.copy(
+                reimbursementStatus = ReimbursementStatus.REIMBURSED,
+                reimbursedAtEpochMs = occurredAtEpochMs,
+                reimbursedAccountId = targetAccountId,
+                updatedAtEpochMs = now
+            )
+            transactionDao.update(updatedOriginal.toEntity())
+
+            val inflowNote = note.trim().ifEmpty {
+                if (original.note.isNotBlank()) "报销入账：${original.note}" else "报销入账"
+            }
+            val inflowTx = Transaction(
+                type = TransactionType.REFUND,
+                amountCents = reimbursedAmountCents,
+                currencyCode = original.currencyCode,
+                categoryId = original.categoryId,
+                accountId = targetAccountId,
+                occurredAtEpochMs = occurredAtEpochMs,
+                note = inflowNote,
+                tagIds = original.tagIds,
+                reimbursementStatus = ReimbursementStatus.REIMBURSED,
+                reimbursedAtEpochMs = occurredAtEpochMs,
+                reimbursedAccountId = targetAccountId,
+                relatedTransactionId = original.id,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
+            )
+            val inflowId = transactionDao.insert(inflowTx.toEntity())
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(inflowTx)) {
+                accountDao.adjustBalance(accId, delta, now)
+            }
+            inflowId
+        }
+    }
+
+    override suspend fun upsertAccount(account: Account): Long {
+        val now = System.currentTimeMillis()
+        val prepared = account.copy(
+            createdAtEpochMs = if (account.createdAtEpochMs == 0L) now else account.createdAtEpochMs,
+            updatedAtEpochMs = now
+        )
+        return accountDao.insert(prepared.toEntity())
+    }
+
+    override suspend fun setAccountArchived(accountId: Long, archived: Boolean) {
+        accountDao.setArchived(accountId, archived, System.currentTimeMillis())
+    }
+
+    override suspend fun upsertCategory(category: Category): Long {
+        return categoryDao.insert(category.toEntity())
+    }
+
+    override suspend fun setCategoryArchived(categoryId: Long, archived: Boolean) {
+        categoryDao.setArchived(categoryId, archived)
+    }
+
+    override suspend fun upsertTag(tag: Tag): Long {
+        return tagDao.insert(tag.toEntity())
+    }
+
+    override suspend fun setTagArchived(tagId: Long, archived: Boolean) {
+        tagDao.setArchived(tagId, archived)
+    }
+
+    override suspend fun upsertBudget(budget: Budget): Long {
+        require(budget.limitCents > 0L) { "预算金额必须大于 0" }
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val existing = if (budget.categoryId == null) {
+                budgetDao.findTotalBudget(budget.yearMonth)
+            } else {
+                budgetDao.findCategoryBudget(budget.yearMonth, budget.categoryId!!)
+            }
+            val entity = budget.copy(
+                id = existing?.id ?: budget.id,
+                updatedAtEpochMs = now
+            ).toEntity()
+            budgetDao.insert(entity)
+        }
+    }
+
+    override suspend fun deleteBudget(budgetId: Long) {
+        budgetDao.deleteById(budgetId)
+    }
+
+    override suspend fun clearBudgetForPeriod(yearMonth: String, categoryId: Long?) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val earlier = if (categoryId == null) {
+                budgetDao.findLatestTotalBudgetBefore(yearMonth)
+            } else {
+                budgetDao.findLatestCategoryBudgetBefore(yearMonth, categoryId)
+            }
+            val existing = if (categoryId == null) {
+                budgetDao.findTotalBudget(yearMonth)
+            } else {
+                budgetDao.findCategoryBudget(yearMonth, categoryId)
+            }
+            if (earlier != null && earlier.limitCents > 0L) {
+                val tombstone = Budget(
+                    id = existing?.id ?: 0L,
+                    yearMonth = yearMonth,
+                    categoryId = categoryId,
+                    limitCents = 0L,
+                    updatedAtEpochMs = now
+                ).toEntity()
+                budgetDao.insert(tombstone)
+            } else {
+                if (categoryId == null) {
+                    budgetDao.deleteTotalBudget(yearMonth)
+                } else {
+                    budgetDao.deleteCategoryBudget(yearMonth, categoryId)
+                }
+            }
+        }
+    }
+
+    override suspend fun resetBudgetOverride(yearMonth: String, categoryId: Long?) {
+        db.withTransaction {
+            if (categoryId == null) {
+                budgetDao.deleteTotalBudget(yearMonth)
+            } else {
+                budgetDao.deleteCategoryBudget(yearMonth, categoryId)
+            }
+        }
+    }
+
+    override suspend fun upsertRecurringRule(rule: RecurringRule): Long {
+        val err = RecurringScheduleCalculator.validateRule(rule)
+        require(err == null) { err ?: "周期规则无效" }
+        val now = System.currentTimeMillis()
+        val prepared = rule.copy(
+            createdAtEpochMs = if (rule.createdAtEpochMs == 0L) now else rule.createdAtEpochMs,
+            updatedAtEpochMs = now
+        )
+        return recurringRuleDao.insert(prepared.toEntity())
+    }
+
+    override suspend fun setRecurringRuleEnabled(ruleId: Long, enabled: Boolean) {
+        recurringRuleDao.setEnabled(ruleId, enabled, System.currentTimeMillis())
+    }
+
+    override suspend fun deleteRecurringRule(ruleId: Long) {
+        recurringRuleDao.deleteById(ruleId)
+    }
+
+    override suspend fun executeRecurringRuleNow(
+        ruleId: Long,
+        today: LocalDate,
+        nowEpochMs: Long,
+        zoneId: ZoneId
+    ): Long? {
+        return db.withTransaction {
+            val rule = recurringRuleDao.getById(ruleId)?.toDomain() ?: return@withTransaction null
+            val tx = Transaction(
+                type = rule.type,
+                amountCents = rule.amountCents,
+                categoryId = if (rule.type == TransactionType.TRANSFER) null else rule.categoryId,
+                accountId = rule.accountId,
+                toAccountId = if (rule.type == TransactionType.TRANSFER) rule.toAccountId else null,
+                occurredAtEpochMs = nowEpochMs,
+                note = rule.note.ifBlank { "[周期] ${rule.name}" },
+                tagIds = rule.tagIds,
+                recurringRuleId = rule.id,
+                createdAtEpochMs = nowEpochMs,
+                updatedAtEpochMs = nowEpochMs
+            )
+            val txId = transactionDao.insert(tx.toEntity())
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                accountDao.adjustBalance(accId, delta, nowEpochMs)
+            }
+            val nextDate = RecurringScheduleCalculator.nextOccurrenceAfter(rule, today)
+            recurringRuleDao.insert(
+                rule.copy(
+                    lastRunDateIso = today.toString(),
+                    nextRunDateIso = nextDate?.toString() ?: rule.nextRunDateIso,
+                    isEnabled = if (nextDate == null) false else rule.isEnabled,
+                    updatedAtEpochMs = nowEpochMs
+                ).toEntity()
+            )
+            txId
+        }
+    }
+
+    override suspend fun executeDueRecurringRules(
+        today: LocalDate,
+        nowEpochMs: Long,
+        zoneId: ZoneId
+    ): Int {
+        val candidates = recurringRuleDao.getEnabledOnce().map { it.toDomain() }
+        var totalPosted = 0
+        for (candidate in candidates) {
+            db.withTransaction {
+                val fresh = recurringRuleDao.getById(candidate.id)?.toDomain() ?: return@withTransaction
+                val batch = RecurringScheduleCalculator.computeDueBatch(fresh, today)
+                if (batch.dueDates.isEmpty() && !batch.shouldDisable) return@withTransaction
+
+                for (dueDate in batch.dueDates) {
+                    val occurredMs = dueDate.atTime(9, 0).atZone(zoneId).toInstant().toEpochMilli()
+                    val tx = Transaction(
+                        type = fresh.type,
+                        amountCents = fresh.amountCents,
+                        categoryId = if (fresh.type == TransactionType.TRANSFER) null else fresh.categoryId,
+                        accountId = fresh.accountId,
+                        toAccountId = if (fresh.type == TransactionType.TRANSFER) fresh.toAccountId else null,
+                        occurredAtEpochMs = occurredMs,
+                        note = fresh.note.ifBlank { "[周期] ${fresh.name}" },
+                        tagIds = fresh.tagIds,
+                        recurringRuleId = fresh.id,
+                        createdAtEpochMs = nowEpochMs,
+                        updatedAtEpochMs = nowEpochMs
+                    )
+                    transactionDao.insert(tx.toEntity())
+                    for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                        accountDao.adjustBalance(accId, delta, nowEpochMs)
+                    }
+                    totalPosted++
+                }
+                recurringRuleDao.insert(
+                    fresh.copy(
+                        lastRunDateIso = batch.dueDates.lastOrNull()?.toString() ?: fresh.lastRunDateIso,
+                        nextRunDateIso = batch.nextRunDateAfterBatch?.toString() ?: fresh.nextRunDateIso,
+                        isEnabled = if (batch.shouldDisable) false else fresh.isEnabled,
+                        updatedAtEpochMs = nowEpochMs
+                    ).toEntity()
+                )
+            }
+        }
+        return totalPosted
+    }
+
+    override suspend fun upsertInstallmentPlan(plan: InstallmentPlan): Long {
+        val err = InstallmentCalculator.validatePlan(plan)
+        require(err == null) { err ?: "分期计划无效" }
+        val now = System.currentTimeMillis()
+        val prepared = plan.copy(
+            createdAtEpochMs = if (plan.createdAtEpochMs == 0L) now else plan.createdAtEpochMs,
+            updatedAtEpochMs = now
+        )
+        return installmentPlanDao.insert(prepared.toEntity())
+    }
+
+    override suspend fun deleteInstallmentPlan(planId: Long) {
+        installmentPlanDao.deleteById(planId)
+    }
+
+    override suspend fun cancelInstallmentPlan(planId: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val existing = installmentPlanDao.getById(planId)?.toDomain() ?: return@withTransaction
+            installmentPlanDao.insert(
+                existing.copy(status = InstallmentStatus.CANCELLED, updatedAtEpochMs = now).toEntity()
+            )
+        }
+    }
+
+    override suspend fun postNextInstallmentPeriod(
+        planId: Long,
+        occurredAtEpochMs: Long
+    ): Long? {
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val plan = installmentPlanDao.getById(planId)?.toDomain() ?: return@withTransaction null
+            val periodNo = InstallmentCalculator.nextPeriodNumber(plan) ?: return@withTransaction null
+            val periodAmount = InstallmentCalculator.periodTotalCents(plan, periodNo)
+            val tx = Transaction(
+                type = TransactionType.EXPENSE,
+                amountCents = periodAmount,
+                categoryId = plan.categoryId,
+                accountId = plan.accountId,
+                occurredAtEpochMs = occurredAtEpochMs,
+                note = "${plan.name} (第 $periodNo/${plan.totalPeriods} 期)",
+                installmentPlanId = plan.id,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
+            )
+            val txId = transactionDao.insert(tx.toEntity())
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                accountDao.adjustBalance(accId, delta, now)
+            }
+            val newCompleted = periodNo
+            val isFinished = newCompleted >= plan.totalPeriods
+            val nextDue = if (isFinished) {
+                plan.nextDueDateIso
+            } else {
+                InstallmentCalculator.dueDateForPeriod(plan.startDateIso, newCompleted + 1).toString()
+            }
+            installmentPlanDao.insert(
+                plan.copy(
+                    completedPeriods = newCompleted,
+                    nextDueDateIso = nextDue,
+                    status = if (isFinished) InstallmentStatus.COMPLETED else InstallmentStatus.ACTIVE,
+                    updatedAtEpochMs = now
+                ).toEntity()
+            )
+            txId
+        }
+    }
+
+    override suspend fun settleInstallmentPlanEarly(
+        planId: Long,
+        occurredAtEpochMs: Long
+    ): Long? {
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val plan = installmentPlanDao.getById(planId)?.toDomain() ?: return@withTransaction null
+            if (plan.status != InstallmentStatus.ACTIVE) return@withTransaction null
+            val remainingPrincipal = InstallmentCalculator.remainingPrincipalCents(plan)
+            if (remainingPrincipal <= 0L) return@withTransaction null
+            val tx = Transaction(
+                type = TransactionType.EXPENSE,
+                amountCents = remainingPrincipal,
+                categoryId = plan.categoryId,
+                accountId = plan.accountId,
+                occurredAtEpochMs = occurredAtEpochMs,
+                note = "${plan.name} (提前结清剩余 ${InstallmentCalculator.remainingPeriods(plan)} 期)",
+                installmentPlanId = plan.id,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
+            )
+            val txId = transactionDao.insert(tx.toEntity())
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                accountDao.adjustBalance(accId, delta, now)
+            }
+            installmentPlanDao.insert(
+                plan.copy(
+                    completedPeriods = plan.totalPeriods,
+                    status = InstallmentStatus.COMPLETED,
+                    updatedAtEpochMs = now
+                ).toEntity()
+            )
+            txId
+        }
+    }
+
+    override suspend fun executeDueInstallments(
+        today: LocalDate,
+        nowEpochMs: Long,
+        zoneId: ZoneId
+    ): Int {
+        val activePlans = installmentPlanDao.getAutoPostActiveOnce().map { it.toDomain() }
+        var postedCount = 0
+        for (candidate in activePlans) {
+            db.withTransaction {
+                var plan = installmentPlanDao.getById(candidate.id)?.toDomain() ?: return@withTransaction
+                var guard = 0
+                while (plan.status == InstallmentStatus.ACTIVE && plan.autoPost && guard < 24) {
+                    val periodNo = InstallmentCalculator.nextPeriodNumber(plan) ?: break
+                    val dueDate = runCatching { LocalDate.parse(plan.nextDueDateIso) }.getOrNull() ?: break
+                    if (dueDate.isAfter(today)) break
+
+                    val occurredMs = dueDate.atTime(9, 30).atZone(zoneId).toInstant().toEpochMilli()
+                    val amount = InstallmentCalculator.periodTotalCents(plan, periodNo)
+                    val tx = Transaction(
+                        type = TransactionType.EXPENSE,
+                        amountCents = amount,
+                        categoryId = plan.categoryId,
+                        accountId = plan.accountId,
+                        occurredAtEpochMs = occurredMs,
+                        note = "${plan.name} (第 $periodNo/${plan.totalPeriods} 期)",
+                        installmentPlanId = plan.id,
+                        createdAtEpochMs = nowEpochMs,
+                        updatedAtEpochMs = nowEpochMs
+                    )
+                    transactionDao.insert(tx.toEntity())
+                    for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                        accountDao.adjustBalance(accId, delta, nowEpochMs)
+                    }
+                    val isFinished = periodNo >= plan.totalPeriods
+                    val nextDue = if (isFinished) {
+                        plan.nextDueDateIso
+                    } else {
+                        InstallmentCalculator.dueDateForPeriod(plan.startDateIso, periodNo + 1).toString()
+                    }
+                    plan = plan.copy(
+                        completedPeriods = periodNo,
+                        nextDueDateIso = nextDue,
+                        status = if (isFinished) InstallmentStatus.COMPLETED else InstallmentStatus.ACTIVE,
+                        updatedAtEpochMs = nowEpochMs
+                    )
+                    installmentPlanDao.insert(plan.toEntity())
+                    postedCount++
+                    guard++
+                }
+            }
+        }
+        return postedCount
+    }
+
+    override suspend fun createBackupSnapshot(nowEpochMs: Long): BackupSnapshot {
+        return db.withTransaction {
+            BackupSnapshot(
+                schemaVersion = BackupSnapshot.CURRENT_SCHEMA_VERSION,
+                appName = "Saifu",
+                exportedAtEpochMs = nowEpochMs,
+                accounts = accountDao.getAllOnce().map { it.toDomain() },
+                categories = categoryDao.getAllOnce().map { it.toDomain() },
+                budgets = budgetDao.getAllOnce().map { it.toDomain() },
+                transactions = transactionDao.getAllOnce().map { it.toDomain() },
+                tags = tagDao.getAllOnce().map { it.toDomain() },
+                recurringRules = recurringRuleDao.getAllOnce().map { it.toDomain() },
+                installmentPlans = installmentPlanDao.getAllOnce().map { it.toDomain() },
+                ledgers = ledgerDao.getAllOnce().map { it.toDomain() },
+                currencyRates = currencyRateDao.getAllOnce().map { it.toDomain() }
+            )
+        }
+    }
+
+    override suspend fun restoreBackupSnapshot(snapshot: BackupSnapshot) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            transactionDao.deleteAll()
+            budgetDao.deleteAll()
+            installmentPlanDao.deleteAll()
+            recurringRuleDao.deleteAll()
+            tagDao.deleteAll()
+            categoryDao.deleteAll()
+            accountDao.deleteAll()
+            ledgerDao.deleteAll()
+            currencyRateDao.deleteAll()
+
+            val ledgersToRestore = snapshot.ledgers.ifEmpty { DefaultSeedData.defaultLedgers(now) }
+            ledgerDao.insertAll(ledgersToRestore.map { it.toEntity() })
+
+            val ratesToRestore = snapshot.currencyRates.ifEmpty { DefaultSeedData.defaultCurrencyRates(now) }
+            currencyRateDao.insertAll(ratesToRestore.map { it.toEntity() })
+
+            accountDao.insertAll(snapshot.accounts.map { it.toEntity() })
+            categoryDao.insertAll(snapshot.categories.map { it.toEntity() })
+            if (snapshot.tags.isNotEmpty()) {
+                tagDao.insertAll(snapshot.tags.map { it.toEntity() })
+            }
+            budgetDao.insertAll(snapshot.budgets.map { it.toEntity() })
+            if (snapshot.recurringRules.isNotEmpty()) {
+                recurringRuleDao.insertAll(snapshot.recurringRules.map { it.toEntity() })
+            }
+            if (snapshot.installmentPlans.isNotEmpty()) {
+                installmentPlanDao.insertAll(snapshot.installmentPlans.map { it.toEntity() })
+            }
+            transactionDao.insertAll(snapshot.transactions.map { it.toEntity() })
+        }
+    }
+
+    override suspend fun ensureDefaultSeedData(nowEpochMs: Long) {
+        db.withTransaction {
+            if (ledgerDao.count() == 0) {
+                ledgerDao.insertAll(DefaultSeedData.defaultLedgers(nowEpochMs).map { it.toEntity() })
+            }
+            if (currencyRateDao.count() == 0) {
+                currencyRateDao.insertAll(DefaultSeedData.defaultCurrencyRates(nowEpochMs).map { it.toEntity() })
+            }
+            if (accountDao.count() == 0) {
+                accountDao.insertAll(DefaultSeedData.defaultAccounts(nowEpochMs).map { it.toEntity() })
+            }
+            if (categoryDao.count() == 0) {
+                categoryDao.insertAll(DefaultSeedData.defaultCategories().map { it.toEntity() })
+            }
+            if (tagDao.count() == 0) {
+                tagDao.insertAll(DefaultSeedData.defaultTags().map { it.toEntity() })
+            }
+        }
+    }
+
+    override suspend fun loadDemoData(nowEpochMs: Long) {
+        db.withTransaction {
+            transactionDao.deleteAll()
+            budgetDao.deleteAll()
+            installmentPlanDao.deleteAll()
+            recurringRuleDao.deleteAll()
+            tagDao.deleteAll()
+            categoryDao.deleteAll()
+            accountDao.deleteAll()
+            ledgerDao.deleteAll()
+            currencyRateDao.deleteAll()
+
+            ledgerDao.insertAll(DefaultSeedData.defaultLedgers(nowEpochMs).map { it.toEntity() })
+            currencyRateDao.insertAll(DefaultSeedData.defaultCurrencyRates(nowEpochMs).map { it.toEntity() })
+
+            val seedAccounts = DefaultSeedData.defaultAccounts(nowEpochMs).map { acc ->
+                when (acc.id) {
+                    1L -> acc.copy(balanceCents = 80_000L, initialBalanceCents = 80_000L)
+                    2L -> acc.copy(balanceCents = 150_000L, initialBalanceCents = 150_000L)
+                    3L -> acc.copy(balanceCents = 1_200_000L, initialBalanceCents = 1_200_000L)
+                    4L -> acc.copy(balanceCents = 30_000L, initialBalanceCents = 30_000L)
+                    else -> acc
+                }
+            }
+            accountDao.insertAll(seedAccounts.map { it.toEntity() })
+            categoryDao.insertAll(DefaultSeedData.defaultCategories().map { it.toEntity() })
+            tagDao.insertAll(DefaultSeedData.defaultTags().map { it.toEntity() })
+
+            val demoTxs = DefaultSeedData.demoTransactions(nowEpochMs)
+            for (tx in demoTxs) {
+                transactionDao.insert(tx.toEntity())
+                for ((accountId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                    accountDao.adjustBalance(accountId, delta, nowEpochMs)
+                }
+            }
+            budgetDao.insertAll(DefaultSeedData.demoBudgets(nowEpochMs).map { it.toEntity() })
+            recurringRuleDao.insertAll(DefaultSeedData.demoRecurringRules(nowEpochMs).map { it.toEntity() })
+            installmentPlanDao.insertAll(DefaultSeedData.demoInstallmentPlans(nowEpochMs).map { it.toEntity() })
+        }
+    }
+
+    override suspend fun clearAllTransactionsAndBudgets() {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            transactionDao.deleteAll()
+            budgetDao.deleteAll()
+            installmentPlanDao.deleteAll()
+            recurringRuleDao.deleteAll()
+            accountDao.resetBalancesToInitial(now)
+        }
+    }
+
+    override suspend fun upsertLedger(ledger: Ledger): Long {
+        val now = System.currentTimeMillis()
+        val prepared = ledger.copy(
+            name = ledger.name.trim(),
+            baseCurrencyCode = ledger.baseCurrencyCode.uppercase(),
+            createdAtEpochMs = if (ledger.createdAtEpochMs == 0L) now else ledger.createdAtEpochMs,
+            updatedAtEpochMs = now
+        )
+        return ledgerDao.insert(prepared.toEntity())
+    }
+
+    override suspend fun setLedgerArchived(ledgerId: Long, archived: Boolean) {
+        if (ledgerId == Transaction.DEFAULT_LEDGER_ID && archived) return
+        ledgerDao.setArchived(ledgerId, archived, System.currentTimeMillis())
+    }
+
+    override suspend fun upsertCurrencyRate(rate: CurrencyRate) {
+        val now = System.currentTimeMillis()
+        currencyRateDao.upsert(
+            rate.copy(
+                currencyCode = rate.currencyCode.uppercase(),
+                updatedAtEpochMs = now
+            ).toEntity()
+        )
+    }
+
+    override suspend fun resetDefaultCurrencyRates(nowEpochMs: Long) {
+        db.withTransaction {
+            currencyRateDao.deleteAll()
+            currencyRateDao.insertAll(DefaultSeedData.defaultCurrencyRates(nowEpochMs).map { it.toEntity() })
+        }
+    }
+
+    override suspend fun importTransactionsBatch(transactions: List<Transaction>): Int {
+        if (transactions.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var importedCount = 0
+        db.withTransaction {
+            val existingExtIds = transactionDao.getAllOnce()
+                .mapNotNull { it.externalId?.takeIf { id -> id.isNotBlank() } }
+                .toMutableSet()
+            for (tx in transactions) {
+                if (BalanceDeltaCalculator.validateTransaction(tx) != null) continue
+                val extId = tx.externalId?.takeIf { it.isNotBlank() }
+                if (extId != null && extId in existingExtIds) continue
+                val prepared = tx.copy(
+                    id = 0L,
+                    createdAtEpochMs = if (tx.createdAtEpochMs == 0L) now else tx.createdAtEpochMs,
+                    updatedAtEpochMs = now
+                )
+                transactionDao.insert(prepared.toEntity())
+                for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(prepared)) {
+                    accountDao.adjustBalance(accId, delta, now)
+                }
+                if (extId != null) existingExtIds.add(extId)
+                importedCount++
+            }
+        }
+        return importedCount
+    }
+}

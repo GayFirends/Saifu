@@ -1,0 +1,421 @@
+package com.saifu.domain.model
+
+import kotlinx.serialization.Serializable
+import java.time.LocalDate
+
+@Serializable
+enum class TransactionType {
+    EXPENSE,
+    INCOME,
+    TRANSFER,
+    REFUND
+}
+
+@Serializable
+enum class ReimbursementStatus {
+    NONE,
+    PENDING,
+    REIMBURSED
+}
+
+@Serializable
+enum class AccountType {
+    CASH,
+    DEBIT_CARD,
+    DIGITAL_WALLET,
+    CREDIT_CARD,
+    INVESTMENT,
+    OTHER
+}
+
+@Serializable
+enum class CategoryType {
+    EXPENSE,
+    INCOME
+}
+
+@Serializable
+enum class ThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK
+}
+
+@Serializable
+enum class RecurrenceFrequency {
+    DAILY,
+    WEEKLY,
+    MONTHLY,
+    YEARLY,
+    WORKDAYS
+}
+
+@Serializable
+enum class InstallmentStatus {
+    ACTIVE,
+    COMPLETED,
+    CANCELLED
+}
+
+@Serializable
+data class Ledger(
+    val id: Long = 0L,
+    val name: String,
+    val iconKey: String = "wallet",
+    val colorHex: String = "#0F766E",
+    val baseCurrencyCode: String = "CNY",
+    val isDefault: Boolean = false,
+    val isArchived: Boolean = false,
+    val sortOrder: Int = 0,
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Serializable
+data class CurrencyRate(
+    val currencyCode: String,
+    val displayName: String,
+    val symbol: String,
+    val rateToCny: Double, // 1 unit of currencyCode = rateToCny CNY (CNY = 1.0)
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Serializable
+enum class BillImportSource {
+    WECHAT,
+    ALIPAY,
+    UNKNOWN
+}
+
+data class ImportedBillItem(
+    val externalId: String,
+    val source: BillImportSource,
+    val occurredAtEpochMs: Long,
+    val type: TransactionType,
+    val amountCents: Long,
+    val counterparty: String,
+    val description: String,
+    val paymentMethod: String,
+    val suggestedCategoryId: Long?,
+    val suggestedCategoryName: String,
+    val note: String,
+    val isDuplicate: Boolean = false
+)
+
+data class BillParseResult(
+    val source: BillImportSource,
+    val items: List<ImportedBillItem>,
+    val skippedCount: Int,
+    val duplicateCount: Int,
+    val errorMessage: String? = null
+)
+
+data class WebDavConfig(
+    val serverUrl: String = "",
+    val username: String = "",
+    val password: String = "",
+    val remoteFolder: String = "/Saifu",
+    val lastSyncEpochMs: Long? = null
+) {
+    val isConfigured: Boolean
+        get() = serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+}
+
+@Serializable
+data class Account(
+    val id: Long = 0L,
+    val name: String,
+    val type: AccountType,
+    val balanceCents: Long = 0L,
+    val initialBalanceCents: Long = 0L,
+    val currencyCode: String = "CNY",
+    val iconKey: String = "wallet",
+    val colorHex: String = "#0F766E",
+    val includeInNetWorth: Boolean = true,
+    val isArchived: Boolean = false,
+    val sortOrder: Int = 0,
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L,
+    // Phase 2: Credit card configuration (optional, defaulted for v1 compatibility)
+    val creditLimitCents: Long? = null,
+    val billingDay: Int? = null,
+    val repaymentDay: Int? = null,
+    val reminderEnabled: Boolean = false,
+    val reminderDaysBefore: Int = 3
+)
+
+@Serializable
+data class Category(
+    val id: Long = 0L,
+    val name: String,
+    val type: CategoryType,
+    val iconKey: String,
+    val colorHex: String,
+    val parentId: Long? = null,
+    val isSystem: Boolean = false,
+    val isArchived: Boolean = false,
+    val sortOrder: Int = 0
+)
+
+@Serializable
+data class Tag(
+    val id: Long = 0L,
+    val name: String,
+    val colorHex: String = "#0F766E",
+    val isArchived: Boolean = false,
+    val sortOrder: Int = 0
+)
+
+@Serializable
+data class Transaction(
+    val id: Long = 0L,
+    val ledgerId: Long = DEFAULT_LEDGER_ID,
+    val type: TransactionType,
+    val amountCents: Long,
+    val currencyCode: String = "CNY",
+    val categoryId: Long? = null,
+    val accountId: Long,
+    val toAccountId: Long? = null,
+    val occurredAtEpochMs: Long,
+    val note: String = "",
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L,
+    // Phase 2 fields (all defaulted for v1 compatibility)
+    val tagIds: List<Long> = emptyList(),
+    val attachmentPaths: List<String> = emptyList(),
+    val reimbursementStatus: ReimbursementStatus = ReimbursementStatus.NONE,
+    val reimbursedAtEpochMs: Long? = null,
+    val reimbursedAccountId: Long? = null,
+    val relatedTransactionId: Long? = null,
+    val recurringRuleId: Long? = null,
+    val installmentPlanId: Long? = null,
+    // Phase 3: External bill deduplication ID (e.g. "wechat:<txNo>" / "alipay:<txNo>")
+    val externalId: String? = null
+) {
+    val isReimbursementInflow: Boolean
+        get() = type == TransactionType.REFUND && reimbursementStatus == ReimbursementStatus.REIMBURSED
+
+    val isPureRefund: Boolean
+        get() = type == TransactionType.REFUND && reimbursementStatus != ReimbursementStatus.REIMBURSED
+
+    companion object {
+        const val DEFAULT_LEDGER_ID = 1L
+    }
+}
+
+@Serializable
+data class Budget(
+    val id: Long = 0L,
+    val ledgerId: Long = Transaction.DEFAULT_LEDGER_ID,
+    val yearMonth: String, // "YYYY-MM" anchor month of the budget period
+    val categoryId: Long? = null, // null = monthly total budget
+    val limitCents: Long, // > 0 active budget; 0 = cleared/disabled marker from this period onward
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Serializable
+data class RecurringRule(
+    val id: Long = 0L,
+    val ledgerId: Long = Transaction.DEFAULT_LEDGER_ID,
+    val name: String,
+    val type: TransactionType, // EXPENSE, INCOME, TRANSFER
+    val amountCents: Long,
+    val categoryId: Long? = null,
+    val accountId: Long,
+    val toAccountId: Long? = null,
+    val note: String = "",
+    val tagIds: List<Long> = emptyList(),
+    val frequency: RecurrenceFrequency = RecurrenceFrequency.MONTHLY,
+    val interval: Int = 1,
+    val dayOfMonth: Int? = null, // 1..31 for MONTHLY / YEARLY
+    val dayOfWeek: Int? = null, // 1 (Mon)..7 (Sun) for WEEKLY
+    val startDateIso: String, // "YYYY-MM-DD"
+    val endDateIso: String? = null,
+    val nextRunDateIso: String, // "YYYY-MM-DD"
+    val lastRunDateIso: String? = null,
+    val isEnabled: Boolean = true,
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Serializable
+data class InstallmentPlan(
+    val id: Long = 0L,
+    val ledgerId: Long = Transaction.DEFAULT_LEDGER_ID,
+    val name: String,
+    val accountId: Long,
+    val categoryId: Long,
+    val totalPrincipalCents: Long,
+    val totalPeriods: Int,
+    val completedPeriods: Int = 0,
+    val feePerPeriodCents: Long = 0L,
+    val startDateIso: String, // "YYYY-MM-DD"
+    val nextDueDateIso: String, // "YYYY-MM-DD"
+    val autoPost: Boolean = true,
+    val status: InstallmentStatus = InstallmentStatus.ACTIVE,
+    val note: String = "",
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+data class BudgetPeriod(
+    val periodKey: String, // "YYYY-MM" anchor month
+    val startDate: LocalDate,
+    val endDateInclusive: LocalDate,
+    val startDaySetting: Int // 1..31
+) {
+    val isCustomCycle: Boolean get() = startDaySetting != 1
+}
+
+data class TransactionDetail(
+    val transaction: Transaction,
+    val category: Category?,
+    val parentCategory: Category? = null,
+    val account: Account?,
+    val toAccount: Account?,
+    val tags: List<Tag> = emptyList(),
+    val refundedCents: Long = 0L,
+    val relatedOriginalTransaction: Transaction? = null
+) {
+    val categoryDisplayName: String
+        get() = when {
+            parentCategory != null && category != null -> "${parentCategory.name} · ${category.name}"
+            category != null -> category.name
+            else -> "未分类"
+        }
+
+    val netExpenseCents: Long
+        get() = if (transaction.type == TransactionType.EXPENSE) {
+            (transaction.amountCents - refundedCents).coerceAtLeast(0L)
+        } else {
+            transaction.amountCents
+        }
+}
+
+data class DayTransactionGroup(
+    val date: LocalDate,
+    val totalExpenseCents: Long,
+    val totalIncomeCents: Long,
+    val items: List<TransactionDetail>
+)
+
+data class DailySummary(
+    val date: LocalDate,
+    val expenseCents: Long,
+    val incomeCents: Long,
+    val count: Int
+)
+
+data class LedgerSummary(
+    val totalExpenseCents: Long,
+    val totalIncomeCents: Long,
+    val balanceCents: Long,
+    val transactionCount: Int,
+    val totalRefundOffsetCents: Long = 0L
+)
+
+data class NetWorthSummary(
+    val totalAssetsCents: Long,
+    val totalLiabilitiesCents: Long,
+    val netWorthCents: Long
+)
+
+data class CreditCardStatus(
+    val account: Account,
+    val usedCreditCents: Long,
+    val availableCreditCents: Long?,
+    val utilizationRatio: Float?,
+    val nextBillingDate: LocalDate?,
+    val nextRepaymentDate: LocalDate?,
+    val daysUntilRepayment: Int?,
+    val interestFreeDaysToday: Int?,
+    val shouldRemindToday: Boolean
+)
+
+data class InstallmentSummary(
+    val activePlanCount: Int,
+    val remainingPrincipalCents: Long,
+    val remainingTotalWithFeesCents: Long,
+    val nextPeriodTotalCents: Long
+)
+
+data class ReimbursementSummary(
+    val pendingCount: Int,
+    val pendingTotalCents: Long,
+    val reimbursedCount: Int,
+    val reimbursedTotalCents: Long
+)
+
+enum class BudgetAlertLevel {
+    NORMAL,
+    WARNING,
+    EXCEEDED
+}
+
+data class BudgetProgress(
+    val budget: Budget,
+    val category: Category?,
+    val spentCents: Long,
+    val remainingCents: Long,
+    val usageRatio: Float,
+    val alertLevel: BudgetAlertLevel,
+    val isInherited: Boolean = false,
+    val sourceYearMonth: String = budget.yearMonth,
+    val inheritedFallbackLimitCents: Long? = null
+)
+
+data class CategoryStat(
+    val categoryId: Long?,
+    val categoryName: String,
+    val iconKey: String,
+    val colorHex: String,
+    val amountCents: Long,
+    val percentage: Float,
+    val count: Int
+)
+
+data class TrendBucket(
+    val key: String,
+    val label: String,
+    val amountCents: Long
+)
+
+data class StatisticsReport(
+    val totalAmountCents: Long,
+    val transactionCount: Int,
+    val averageCents: Long,
+    val categoryStats: List<CategoryStat>,
+    val trendBuckets: List<TrendBucket>
+)
+
+data class SearchFilter(
+    val query: String = "",
+    val type: TransactionType? = null,
+    val categoryId: Long? = null,
+    val accountId: Long? = null,
+    val tagId: Long? = null,
+    val reimbursementStatus: ReimbursementStatus? = null
+)
+
+@Serializable
+data class BackupSnapshot(
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    val appName: String = "Saifu",
+    val exportedAtEpochMs: Long,
+    val budgetStartDay: Int = 1,
+    val accounts: List<Account>,
+    val categories: List<Category>,
+    val budgets: List<Budget>,
+    val transactions: List<Transaction>,
+    // Phase 2 collections (defaulted so v1 JSON restores cleanly)
+    val tags: List<Tag> = emptyList(),
+    val recurringRules: List<RecurringRule> = emptyList(),
+    val installmentPlans: List<InstallmentPlan> = emptyList(),
+    // Phase 3 collections (defaulted so v1/v2 JSON restores cleanly)
+    val ledgers: List<Ledger> = emptyList(),
+    val currencyRates: List<CurrencyRate> = emptyList()
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 3
+    }
+}

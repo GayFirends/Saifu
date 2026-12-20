@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Saifu 财簿</string>
+    <string name="shortcut_expense_short">记支出</string>
+    <string name="shortcut_expense_long">快速记录一笔支出</string>
+    <string name="shortcut_income_short">记收入</string>
+    <string name="shortcut_income_long">快速记录一笔收入</string>
+    <string name="shortcut_transfer_short">记转账</string>
+    <string name="shortcut_transfer_long">快速记录一笔转账</string>
+    <string name="widget_quick_add_desc">一键记录支出、收入或转账</string>
+</resources>
