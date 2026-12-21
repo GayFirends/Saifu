@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -35,6 +36,7 @@ import androidx.navigation.navArgument
 import com.saifu.android.di.AppContainer
 import com.saifu.android.ui.screens.AddEditTransactionScreen
 import com.saifu.android.ui.screens.AssetsScreen
+import com.saifu.android.ui.screens.AutoBookkeepingScreen
 import com.saifu.android.ui.screens.BillImportScreen
 import com.saifu.android.ui.screens.BudgetScreen
 import com.saifu.android.ui.screens.CalendarScreen
@@ -53,6 +55,7 @@ import com.saifu.android.ui.screens.TagManagementScreen
 import com.saifu.android.ui.screens.WebDavSyncScreen
 import com.saifu.android.ui.viewmodel.AddEditTransactionViewModel
 import com.saifu.android.ui.viewmodel.AssetsViewModel
+import com.saifu.android.ui.viewmodel.AutoBookkeepingViewModel
 import com.saifu.android.ui.viewmodel.BillImportViewModel
 import com.saifu.android.ui.viewmodel.BudgetViewModel
 import com.saifu.android.ui.viewmodel.CategoryManagementViewModel
@@ -98,6 +101,9 @@ private object Routes {
     const val BILL_IMPORT = "bill_import"
     const val WEBDAV_SYNC = "webdav_sync"
 
+    // Phase 4 routes
+    const val AUTO_BOOKKEEPING = "auto_bookkeeping"
+
     fun budget(anchor: String? = null): String {
         return "budget?anchor=${anchor.orEmpty()}"
     }
@@ -131,13 +137,23 @@ private val TopTabs = listOf(
 fun SaifuAppRoot(
     container: AppContainer,
     pendingQuickAddType: TransactionType? = null,
-    onConsumeQuickAdd: () -> Unit = {}
+    onConsumeQuickAdd: () -> Unit = {},
+    pendingOpenRoute: String? = null,
+    onConsumeOpenRoute: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     LaunchedEffect(pendingQuickAddType) {
         if (pendingQuickAddType != null) {
             navController.navigate(Routes.addEdit(type = pendingQuickAddType))
             onConsumeQuickAdd()
+        }
+    }
+    LaunchedEffect(pendingOpenRoute) {
+        if (!pendingOpenRoute.isNullOrBlank()) {
+            navController.navigate(pendingOpenRoute) {
+                launchSingleTop = true
+            }
+            onConsumeOpenRoute()
         }
     }
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -241,8 +257,10 @@ fun SaifuAppRoot(
                         SettingsViewModel(container.repository, container.themePreferences)
                     }
                 )
+                val pendingAutoCaptures by container.autoBookkeepingStore.pendingCaptures.collectAsStateWithLifecycle()
                 SettingsScreen(
                     viewModel = vm,
+                    pendingAutoCaptureCount = pendingAutoCaptures.size,
                     onOpenBudget = { navController.navigate(Routes.budget()) },
                     onOpenCategories = { navController.navigate(Routes.CATEGORIES) },
                     onOpenTags = { navController.navigate(Routes.TAGS) },
@@ -254,6 +272,7 @@ fun SaifuAppRoot(
                     onOpenCurrencies = { navController.navigate(Routes.CURRENCIES) },
                     onOpenBillImport = { navController.navigate(Routes.BILL_IMPORT) },
                     onOpenWebDavSync = { navController.navigate(Routes.WEBDAV_SYNC) },
+                    onOpenAutoBookkeeping = { navController.navigate(Routes.AUTO_BOOKKEEPING) },
                     onSuppressAutoLock = { container.appLockController.suppressNextAutoLock() }
                 )
             }
@@ -471,6 +490,23 @@ fun SaifuAppRoot(
                 WebDavSyncScreen(
                     viewModel = vm,
                     onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Routes.AUTO_BOOKKEEPING) {
+                val vm: AutoBookkeepingViewModel = viewModel(
+                    factory = viewModelFactory {
+                        AutoBookkeepingViewModel(
+                            repository = container.repository,
+                            preferences = container.themePreferences,
+                            store = container.autoBookkeepingStore
+                        )
+                    }
+                )
+                AutoBookkeepingScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() },
+                    onSuppressAutoLock = { container.appLockController.suppressNextAutoLock() }
                 )
             }
         }

@@ -13,16 +13,21 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.saifu.android.MainActivity
 import com.saifu.android.R
+import com.saifu.domain.model.PendingAutoCapture
+import com.saifu.domain.model.TransactionType
+import com.saifu.domain.util.MoneyFormatter
 
 object SaifuNotificationHelper {
 
     const val CHANNEL_DAILY_REMINDER = "saifu_daily_reminder"
     const val CHANNEL_CREDIT_CARD = "saifu_credit_card"
     const val CHANNEL_AUTO_POST = "saifu_auto_post"
+    const val CHANNEL_AUTO_CAPTURE = "saifu_auto_capture"
 
     private const val NOTIF_ID_DAILY = 2001
     private const val NOTIF_ID_CREDIT_CARD = 2002
     private const val NOTIF_ID_AUTO_POST = 2003
+    private const val NOTIF_ID_AUTO_CAPTURE = 2004
 
     fun createChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -41,7 +46,12 @@ object SaifuNotificationHelper {
                 CHANNEL_AUTO_POST,
                 "周期与分期自动入账",
                 NotificationManager.IMPORTANCE_LOW
-            ).apply { description = "周期记账与消费分期到期自动入账通知" }
+            ).apply { description = "周期记账与消费分期到期自动入账通知" },
+            NotificationChannel(
+                CHANNEL_AUTO_CAPTURE,
+                "支付通知半自动记账",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply { description = "本地识别微信/支付宝支付通知后提醒一键确认入账" }
         )
         channels.forEach { manager.createNotificationChannel(it) }
     }
@@ -92,18 +102,40 @@ object SaifuNotificationHelper {
         )
     }
 
+    fun showAutoCaptureReady(context: Context, capture: PendingAutoCapture) {
+        val typeLabel = if (capture.type == TransactionType.INCOME) "收入" else "支出"
+        val amountText = MoneyFormatter.formatCents(capture.amountCents)
+        val detail = buildString {
+            append("${capture.sourceLabel} · $typeLabel $amountText")
+            if (capture.note.isNotBlank()) append("（${capture.note}）")
+            append("，点击前往确认入账。")
+        }
+        postNotification(
+            context = context,
+            channelId = CHANNEL_AUTO_CAPTURE,
+            notificationId = NOTIF_ID_AUTO_CAPTURE + (capture.id.hashCode() and 0xFF),
+            title = "检测到新账单，点击一键确认",
+            body = detail,
+            targetRoute = MainActivity.ROUTE_AUTO_BOOKKEEPING
+        )
+    }
+
     private fun postNotification(
         context: Context,
         channelId: String,
         notificationId: Int,
         title: String,
-        body: String
+        body: String,
+        targetRoute: String? = null
     ) {
         if (!hasNotificationPermission(context)) return
         createChannels(context)
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (!targetRoute.isNullOrBlank()) {
+                putExtra(MainActivity.EXTRA_OPEN_ROUTE, targetRoute)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,

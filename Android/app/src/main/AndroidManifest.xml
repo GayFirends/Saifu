@@ -37,6 +37,16 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/saifu_quick_add_widget_info" />
         </receiver>
+
+        <service
+            android:name=".system.SaifuPaymentNotificationListenerService"
+            android:exported="true"
+            android:label="Saifu 支付通知本地记账服务"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>

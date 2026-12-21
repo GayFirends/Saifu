@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.TableChart
@@ -82,6 +83,7 @@ import java.time.LocalDate
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
+    pendingAutoCaptureCount: Int = 0,
     onOpenBudget: () -> Unit,
     onOpenCategories: () -> Unit,
     onOpenTags: () -> Unit = {},
@@ -93,6 +95,7 @@ fun SettingsScreen(
     onOpenCurrencies: () -> Unit = {},
     onOpenBillImport: () -> Unit = {},
     onOpenWebDavSync: () -> Unit = {},
+    onOpenAutoBookkeeping: () -> Unit = {},
     onSuppressAutoLock: () -> Unit = {}
 ) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -281,8 +284,19 @@ fun SettingsScreen(
                     SettingsRow(
                         icon = Icons.Rounded.CloudSync,
                         title = "WebDAV 云同步",
-                        subtitle = "支持坚果云、Nextcloud 与 NAS 备份",
+                        subtitle = "双向增量合并、坚果云/Nextcloud 与图片凭证同步",
                         onClick = onOpenWebDavSync
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
+                    SettingsRow(
+                        icon = Icons.Rounded.NotificationsActive,
+                        title = if (pendingAutoCaptureCount > 0) {
+                            "支付通知半自动记账（$pendingAutoCaptureCount 条待确认）"
+                        } else {
+                            "支付通知半自动记账"
+                        },
+                        subtitle = "本地识别微信/支付宝付款与收款通知，一键确认入账",
+                        onClick = onOpenAutoBookkeeping
                     )
                 }
             }

@@ -38,24 +38,33 @@ class MainActivity : FragmentActivity() {
 
     private val lockBootstrapReady = MutableStateFlow(false)
     private val pendingQuickAddType = MutableStateFlow<TransactionType?>(null)
+    private val pendingOpenRoute = MutableStateFlow<String?>(null)
 
-    private fun extractQuickAddType(intent: Intent?) {
-        val raw = intent?.getStringExtra(EXTRA_QUICK_TYPE) ?: return
-        val parsed = runCatching { TransactionType.valueOf(raw) }.getOrNull() ?: return
-        pendingQuickAddType.value = parsed
-        intent.removeExtra(EXTRA_QUICK_TYPE)
+    private fun extractIntentDeepLinks(intent: Intent?) {
+        val raw = intent?.getStringExtra(EXTRA_QUICK_TYPE)
+        if (!raw.isNullOrBlank()) {
+            runCatching { TransactionType.valueOf(raw) }.getOrNull()?.let {
+                pendingQuickAddType.value = it
+            }
+            intent.removeExtra(EXTRA_QUICK_TYPE)
+        }
+        val route = intent?.getStringExtra(EXTRA_OPEN_ROUTE)
+        if (!route.isNullOrBlank()) {
+            pendingOpenRoute.value = route
+            intent.removeExtra(EXTRA_OPEN_ROUTE)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        extractQuickAddType(intent)
+        extractIntentDeepLinks(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        extractQuickAddType(intent)
+        extractIntentDeepLinks(intent)
         val container = (application as SaifuApplication).container
 
         lifecycleScope.launch {
@@ -117,11 +126,14 @@ class MainActivity : FragmentActivity() {
                     ) {}
                 } else {
                     val quickAddType by pendingQuickAddType.collectAsStateWithLifecycle()
+                    val openRoute by pendingOpenRoute.collectAsStateWithLifecycle()
                     Box(modifier = Modifier.fillMaxSize()) {
                         SaifuAppRoot(
                             container = container,
                             pendingQuickAddType = quickAddType,
-                            onConsumeQuickAdd = { pendingQuickAddType.value = null }
+                            onConsumeQuickAdd = { pendingQuickAddType.value = null },
+                            pendingOpenRoute = openRoute,
+                            onConsumeOpenRoute = { pendingOpenRoute.value = null }
                         )
                         if (isLocked && prefs.enabled && !prefs.pinHash.isNullOrBlank()) {
                             AppLockScreen(
@@ -159,5 +171,7 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_QUICK_TYPE = "extra_quick_type"
+        const val EXTRA_OPEN_ROUTE = "extra_open_route"
+        const val ROUTE_AUTO_BOOKKEEPING = "auto_bookkeeping"
     }
 }

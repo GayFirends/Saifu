@@ -6,6 +6,7 @@ import com.saifu.android.data.preferences.ThemePreferences
 import com.saifu.android.data.repository.RoomSaifuRepository
 import com.saifu.android.system.AppLockController
 import com.saifu.android.system.AttachmentStorage
+import com.saifu.android.system.AutoBookkeepingStore
 import com.saifu.domain.repository.SaifuRepository
 
 class AppContainer(val appContext: Context) {
@@ -14,4 +15,5 @@ class AppContainer(val appContext: Context) {
     val themePreferences: ThemePreferences = ThemePreferences(appContext)
     val attachmentStorage: AttachmentStorage = AttachmentStorage(appContext)
     val appLockController: AppLockController = AppLockController()
+    val autoBookkeepingStore: AutoBookkeepingStore = AutoBookkeepingStore(appContext)
 }
