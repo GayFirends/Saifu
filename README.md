@@ -1,82 +1,305 @@
-# Saifu（财簿）多平台个人记账 App
+<div align="center">
 
-一款 **无广告、无开屏、离线优先、3秒快记、多平台可扩展** 的个人记账应用。当前已完成 **Android v2.0（Phase 1 MVP + Phase 2 财务深化 + Phase 3 多账本/多币种/账单导入/云同步/小组件）**，并按照系统平台分目录组织，预留 `iOS/` 等后续平台扩展空间。
+# 💰 Saifu（财簿）
 
-## 已实现功能概览
+### 纯净 · 离线优先 · 3 秒快记 · 多平台原生个人财务记账应用
 
-### Phase 1（v1.0 MVP）
-- **极速记账与流水明细**：支出 / 收入 / 转账三类账单、内置加减法计算器键盘、“再记一笔”、按月汇总与按日倒序分组。
-- **收支日历与多维搜索**：月历每日收支透视与按日补记；关键词 + 类型 / 分类 / 账户组合筛选。
-- **多账户资产与多维统计**：资金账户与信用负债账户实时原子余额联动；月/年视图环形图、趋势柱状图与分类下钻。
-- **预算与自定义发薪日**：月度总预算 + 分类预算、自定义预算起始日（`1..31`）、新周期自动沿用/单期覆盖/清除与 80%/100% 预警。
-- **数据备份与外观**：UTF-8 BOM CSV 账单导出、版本化 JSON 全量备份恢复（SAF）、浅色/深色/跟随系统主题。
+<p>
+  <img alt="Android" src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=flat-square&logo=android&logoColor=white" />
+  <img alt="iOS / iPadOS" src="https://img.shields.io/badge/iOS%20%2F%20iPadOS-17.0%2B-000000?style=flat-square&logo=apple&logoColor=white" />
+  <img alt="macOS" src="https://img.shields.io/badge/macOS-14.0%2B-0071E3?style=flat-square&logo=macos&logoColor=white" />
+  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" />
+  <img alt="Swift" src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" />
+  <img alt="Schema" src="https://img.shields.io/badge/Backup%20Schema-v3%20(v1%2Fv2%20兼容)-0F766E?style=flat-square" />
+</p>
 
-### Phase 2（v1.1 进阶财务与习惯养成）
-- **周期记账（F10）**：支持每天、工作日、每周、每月、每年定时规则与起止日期；启动补记 + WorkManager 后台自动入账，支持立即入账与启停编辑。
-- **二级分类、多标签与票据附件（F11）**：树形两级分类体系（统计与预算支持「一级汇总 / 二级明细」切换与子分类归集）；多标签管理、记账页快速新建与按标签筛选；Photo Picker 本地压缩保存票据图片并支持全屏预览。
-- **退款与报销管理（F12）**：支持对任意支出发起单笔/多笔部分退款及待报销/已报销流转；退款与报销入账自动冲减原支出分类统计与预算（绝不虚增收入）并回增收款账户余额；独立报销管理页支持单笔与批量报销入账。
-- **信用卡进阶管理与分期（F13）**：信用卡额度、账单日、还款日、已用/可用额度进度条、还款倒计时、当日刷卡免息期测算及到期前本地通知提醒；完整分期计划管理（自动入账、手动入账下一期、按剩余本金提前结清、取消/删除）。
-- **每日记账提醒与应用锁（F14）**：可自定义时间的每日记账本地通知提醒（兼容 Android 13+ `POST_NOTIFICATIONS` 动态权限）；4–6 位加盐 SHA-256 PIN 应用锁 + 系统指纹/面容生物识别解锁，支持冷启动与切入后台超时自动锁定。
+**无开屏广告 · 无理财推销 · 无需强制登录 · Android 与 Apple 全家桶双端原生体验 · Schema v3 全量数据互通**
 
-### Phase 3（v2.0 多账本、多币种、账单导入与云同步）
-- **多账本隔离**：支持创建/编辑/归档家庭、旅行、项目等独立账本，明细、统计与搜索均按当前激活账本实时隔离，明细页顶部一键切换。
-- **多币种与汇率换算**：内置 11 种常用货币（以 CNY 为基准），支持自定义汇率与新增 ISO 币种；记一笔页面支持实时选择币种，资产净值按汇率自动折算。
-- **微信 / 支付宝 CSV 账单导入**：SAF 文件选择 + UTF-8 / GB18030-GBK 自动编码识别、关键词自动分类、导入前逐条修改分类、按交易单号 (`externalId`) 与指纹自动去重并批量原子入账。
-- **WebDAV 云同步与自动备份**：支持坚果云、Nextcloud、NAS 等标准 WebDAV 服务，提供连接测试、手动 Push/Pull 全量 JSON 快照（Schema v3，向下兼容 v1/v2）及 WorkManager 每日联网自动云备份。
-- **桌面小组件与快捷方式**：提供桌面一键记账 Widget（记支出 / 记收入 / 记转账）与长按应用图标 App Shortcuts，直达记账页。
+[核心特性](#-核心特性) · [应用截图](#-应用截图) · [快速上手](#-快速上手与构建运行) · [多端同步与数据互通](#-多端同步与数据互通) · [架构与目录](#-项目架构与目录结构) · [未来计划表](#-未来计划表roadmap) · [文档与贡献](#-相关文档与参与贡献)
 
-## 目录结构
+</div>
 
-```text
-saifu/
-├── README.md                              # 仓库说明与构建运行指南
-├── docs/                                  # 跨平台共享文档
-│   ├── 01-competitive-research.md         # 同类记账 App 互联网调研报告
-│   ├── 02-product-and-dev-plan.md         # 产品设计、页面跳转与分阶段开发计划
-│   └── 03-architecture-and-schema.md      # 技术选型依据与跨平台数据契约（Schema v1/v2/v3）
-└── Android/                               # Android 客户端（Kotlin + Jetpack Compose + Room）
-    ├── gradlew / settings.gradle.kts / build.gradle.kts
-    ├── core-domain/                       # 纯 Kotlin JVM 领域层（零 Android 依赖，便于未来抽离 KMP）
-    │   └── src/main/kotlin/com/saifu/domain/
-    │       ├── model/                     # Account, Category, Tag, Transaction, Budget, Ledger, CurrencyRate, WebDavConfig 等
-    │       ├── repository/                # SaifuRepository & SaifuPreferences 接口
-    │       ├── usecase/                   # BalanceDeltaCalculator, LedgerAnalytics, BudgetCycle/Recurring/CreditCard/Installment Calculators
-    │       ├── util/                      # MoneyFormatter, ExpressionEvaluator, PinSecurityHelper, CurrencyConverter
-    │       ├── codec/                     # CsvBackupCodec, JsonBackupCodec (Schema v1/v2/v3), BillImportParser
-    │       └── seed/                      # 默认账本/账户/二级分类/标签与演示数据
-    └── app/                               # Android 应用模块
-        └── src/main/java/com/saifu/android/
-            ├── data/                      # Room SQLite (v3 + MIGRATION_1_2/2_3)、DAO、事务仓储、DataStore 设置
-            ├── system/                    # WorkManager 后台任务与自动云备份、WebDAV 客户端、CSV 编码读取、桌面小组件、应用锁
-            ├── di/                        # AppContainer 依赖注入
-            └── ui/                        # Material 3 主题、自定义图表与计算器键盘、ViewModels、19 个页面与导航
+---
+
+## 📖 项目简介
+
+**Saifu（财簿）** 是一款遵循**纯净、离线优先、账实一致**理念打造的多平台个人记账与资产管理应用。项目采用**按平台独立原生实现 + 跨平台统一数据契约（Schema v3）**的架构策略：
+
+- **Android 端 (`v2.0.0`)**：基于 **Kotlin 2.0 + Jetpack Compose + Material 3 + Room SQLite** 构建，核心领域层 `core-domain` 零 Android 依赖。
+- **Apple 多端 (`v3.0.0`)**：基于 **Swift 5.9 + SwiftUI + Swift Charts + WidgetKit** 单工程原生支持 **iOS 17+、iPadOS 17+ 与 macOS 14+**，iPhone 采用底部 4-Tab 导航，iPad 与 Mac 自动适配 `NavigationSplitView` 侧边栏与 `⌘N` 快捷键。
+- **双端无缝互通**：两端的金额均以整数最小货币单位（**分 / `Int64`**）存储以彻底避免浮点误差，并共享同一套版本化 JSON 快照（`saifu-backup-v3.json`，向下兼容 v1/v2），可通过 **WebDAV 云同步**或**本地 JSON 备份**在 Android、iPhone、iPad、Mac 之间无损流转。
+
+---
+
+## ✨ 核心特性
+
+### 1. 极速记账与账单管理
+- **3 步极速录入**：支持 **支出 / 收入 / 转账 / 退款**，内置支持 `+`/`-` 实时求值的定制计算器键盘与「再记一笔」连续录入。
+- **二级分类与多标签**：树形两级分类体系（统计支持「一级汇总 / 二级明细」切换，父分类预算自动归集子分类支出）+ 多标签自由组合 + 本地压缩票据图片附件与全屏预览。
+- **收支日历与多维搜索**：7 列月历透视每日收支并支持指定日期补记；支持按关键词、收支类型、分类、账户、标签组合检索。
+
+### 2. 资产负债与进阶财务
+- **实时原子余额联动**：所有账单增、删、改均以事务原子方式更新对应账户余额，实时呈现 **总资产 / 总负债 / 净资产**。
+- **退款与报销闭环**：支持单笔/多笔部分退款（校验累计退款 ≤ 原支出）及「待报销 → 已报销」单笔/批量核销；退款与报销入账自动冲减原分类净支出与预算，绝不虚增收入。
+- **信用卡与分期计划**：管理授信额度、账单日、还款日、额度利用率进度条、还款倒计时、当日刷卡免息期测算及到期前提醒；完整支持分期拆账（首期吸收余数分）、自动/手动入账及按剩余本金提前结清。
+- **周期记账与发薪日预算**：支持每天、工作日、每周、每月、每年自动入账（后台定时 + 启动补记）；支持按发薪日（`1..31` 日）自定义预算周期、新周期自动沿用/单期覆盖与 80%/100% 预警。
+
+### 3. 多场景扩展、导入与隐私安全
+- **多账本与多币种**：独立隔离家庭、旅行、项目等账本；内置 **11 种常用货币**（锚定 CNY）及自定义 ISO 币种汇率，外币消费与资产按汇率自动折算汇总。
+- **微信 / 支付宝 CSV 账单导入**：自动识别 UTF-8 / UTF-8 BOM / GB18030 (GBK) 编码与微信/支付宝表头，关键词智能分类、导入前逐条微调、按交易单号 (`externalId`) 与指纹双重去重后原子入账。
+- **WebDAV 云同步与本地备份**：原生支持坚果云、Nextcloud、群晖/飞牛 NAS 等标准 WebDAV 服务（连接测试、手动 Push/Pull、自动云备份），同时提供标准 UTF-8 BOM CSV 导出与 Schema v3 JSON 全量备份恢复。
+- **小组件与隐私保护**：提供 Android 桌面小组件 / App Shortcuts 与 Apple WidgetKit 桌面及锁屏小组件（深链一键拉起记一笔）；支持每日记账提醒、4–6 位随机盐值 SHA-256 PIN 应用锁及指纹 / Face ID / Touch ID 生物识别解锁。
+
+---
+
+## 📱 应用截图
+
+> 以下均为使用内置演示数据在 Android 模拟器（1080×2400）与 iOS 模拟器（iPhone）上实机截取的界面。
+
+### Android 端（Material 3 · Jetpack Compose）
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/android-ledger.png" alt="Android 账单明细" width="220" /><br />
+      <b>账单明细 &amp; 预算进度</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/android-quick-add.png" alt="Android 极速记一笔" width="220" /><br />
+      <b>3 秒快记 &amp; 计算器键盘</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/android-statistics.png" alt="Android 统计报表" width="220" /><br />
+      <b>多维统计 &amp; 分类环形图</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/android-assets.png" alt="Android 资产账户" width="220" /><br />
+      <b>多账户净资产 &amp; 信用卡</b>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/android-budget.png" alt="Android 发薪日预算" width="220" /><br />
+      <b>自定义发薪日周期预算</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/android-calendar.png" alt="Android 收支日历" width="220" /><br />
+      <b>收支日历 &amp; 按日补记</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/android-dark-ledger.png" alt="Android 深色模式" width="220" /><br />
+      <b>原生深色模式</b>
+    </td>
+    <td align="center" width="25%">
+      <sub>更多页面内置于 App：周期记账、报销核销、分期管理、多账本、多币种汇率、微信/支付宝 CSV 导入与 WebDAV 云同步。</sub>
+    </td>
+  </tr>
+</table>
+
+### Apple 端（SwiftUI · iOS / iPadOS / macOS）
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/ios-ledger.png" alt="iOS 账单明细" width="230" /><br />
+      <b>账单明细（浅色模式）</b>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/ios-quick-add.png" alt="iOS 极速记一笔" width="230" /><br />
+      <b>记一笔 &amp; 二级分类键盘</b>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/ios-dark-ledger.png" alt="iOS 深色模式" width="230" /><br />
+      <b>原生深色模式</b>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 📊 各平台能力矩阵
+
+| 功能模块 | Android (`v2.0.0`) | iOS / iPadOS (`v3.0.0`) | macOS (`v3.0.0`) |
+| :--- | :---: | :---: | :---: |
+| 极速记账 / 计算器键盘 / 再记一笔 | ✅ | ✅ | ✅（含 `⌘N` 快捷键） |
+| 流水明细 / 收支日历 / 多维搜索 | ✅ | ✅ | ✅（侧边栏视图） |
+| 多维统计报表（环形图 / 趋势柱状图 / 分类下钻） | ✅ | ✅ | ✅ |
+| 自定义发薪日预算周期 / 分类预算 / 自动沿用 | ✅ | ✅ | ✅ |
+| 二级分类 / 多标签 / 票据图片附件 | ✅ | ✅ | ✅ |
+| 周期记账 / 退款与批量报销 / 信用卡与分期 | ✅ | ✅ | ✅ |
+| PIN 应用锁 / 生物识别 / 本地定时提醒 | ✅ | ✅ | ✅ |
+| 多账本隔离 / 11+ 多币种汇率换算 | ✅ | ✅ | ✅ |
+| 微信 &amp; 支付宝 CSV 账单导入与双重去重 | ✅ | ✅ | ✅ |
+| WebDAV 云同步（Schema v3 跨端互通） | ✅ | ✅ | ✅ |
+| 桌面 / 锁屏小组件与深链快捷记账 | ✅（AppWidget + Shortcuts） | ✅（WidgetKit 桌面 + 锁屏） | ✅（WidgetKit 桌面） |
+
+---
+
+## 🚀 快速上手与构建运行
+
+### 1. 克隆仓库
+
+```bash
+git clone <your-repo-url> saifu
+cd saifu
 ```
 
-> 后续扩展 iOS 版本时，在仓库根目录新建 `iOS/` 目录，按 `docs/03-architecture-and-schema.md` 的跨平台数据契约实现，或将 `Android/core-domain` 提升为顶层 `shared/` Kotlin Multiplatform 模块供 `Android/` 与 `iOS/` 共同复用。
+### 2. Android 端构建与测试
 
-## Android 版本构建、运行与测试
+#### 环境要求
+- **JDK**：17+
+- **Android Studio**：Ladybug (2024.2) 或更高版本
+- **Android SDK**：`compileSdk = 35`、`minSdk = 26`（Android 8.0+）、`targetSdk = 35`
+- 配置环境变量 `ANDROID_HOME`，或在 `Android/local.properties` 中写入 `sdk.dir=/path/to/Android/sdk`
 
-### 环境要求
-- **JDK**: 17+
-- **Android SDK**: `compileSdk = 35`（`minSdk = 26`，`targetSdk = 35`）
-- 配置环境变量 `ANDROID_HOME`（或在 `Android/local.properties` 中设置 `sdk.dir`）
-
-### 常用命令（在 `Android/` 目录下执行）
+#### 命令行运行
 
 ```bash
 cd Android
 
-# 1. 运行纯 Kotlin 领域层 + Android ViewModel 全部单元测试
+# 1. 运行纯 Kotlin 领域层 + Android ViewModel 单元测试
 ./gradlew :core-domain:test :app:testDebugUnitTest
 
-# 2. 构建 Debug APK
+# 2. 构建 Debug APK（产物：Android/app/build/outputs/apk/debug/app-debug.apk）
 ./gradlew :app:assembleDebug
-# 产物路径：Android/app/build/outputs/apk/debug/app-debug.apk
 
 # 3. 安装并启动到已连接的 Android 真机或模拟器
 ./gradlew :app:installDebug
 adb shell am start -n com.saifu.android/.MainActivity
 ```
 
-### Android Studio 打开方式
-直接在 Android Studio 中打开 `Android/` 目录即可同步 Gradle、预览 Compose 页面并运行到模拟器或真机。
+> 💡 **Android Studio 方式**：直接打开 `Android/` 目录即可自动同步 Gradle、预览 Jetpack Compose 页面并一键运行。首次体验可在 **设置 → 体验与重置 → 载入示例数据** 中一键生成演示账单。
+
+#### Release 签名构建（可选）
+在 `Android/` 目录创建 `keystore.properties`（已被 `.gitignore` 忽略，切勿提交到仓库）：
+
+```properties
+storeFile=your-release.jks
+storePassword=your-store-password
+keyAlias=your-key-alias
+keyPassword=your-key-password
+```
+
+然后执行 `./gradlew :app:assembleRelease`。
+
+---
+
+### 3. Apple 多端构建与测试（iOS / iPadOS / macOS）
+
+#### 环境要求
+- **macOS**：14.0 (Sonoma) 或更高版本
+- **Xcode**：16.0+（Swift 5.9+）
+- **目标系统**：iOS 17.0+ / iPadOS 17.0+ / macOS 14.0+
+
+#### 命令行运行领域层单元测试
+
+```bash
+# 如命令行默认指向 CommandLineTools，先指定完整 Xcode 路径
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+
+cd iOS
+swift test
+```
+
+#### 在 Xcode 中运行 App 与小组件
+
+```bash
+open iOS/Saifu.xcodeproj
+```
+
+在 Xcode 顶部 Scheme 选择 `Saifu`，目标设备可选择 **iPhone 模拟器 / 真机**、**iPad 模拟器 / 真机** 或 **My Mac**，按 `⌘R` 编译运行。若修改了 `iOS/project.yml`，可使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 重新生成工程：`cd iOS && xcodegen generate`。
+
+---
+
+## ☁️ 多端同步与数据互通
+
+Saifu 坚持 **数据归用户所有（Local-First & User-Owned）**，不依赖私有中心化云账号，提供三种自由的数据流转方式：
+
+1. **WebDAV 云同步（推荐多端协同）**
+   - 在 **设置 → WebDAV 云同步** 中填入服务器地址（如坚果云 `https://dav.jianguoyun.com/dav`、Nextcloud 或自建 NAS）、用户名与应用密码。
+   - 双端默认读写 `<remoteFolder>/saifu-backup-v3.json` 全量快照，支持连接测试、手动 Push/Pull 及后台自动云备份。
+2. **本地 JSON 全量备份与恢复**
+   - 支持导出 `schemaVersion = 3` 的完整 JSON 快照（含账本、账户、一二级分类、标签、预算、周期规则、分期计划、汇率与全部流水），并 **100% 向下兼容历史 v1 / v2 备份**。
+3. **微信 / 支付宝账单导入与 CSV 导出**
+   - 在微信或支付宝 App 中导出官方 CSV 账单文件，通过 **设置 → 账单导入** 直接导入，自动处理 GBK / UTF-8 编码并基于交易单号与内容指纹去重；亦可随时导出标准 UTF-8 BOM CSV 用 Excel / Numbers 进行二次分析。
+
+---
+
+## 🏗 项目架构与目录结构
+
+```text
+saifu/
+├── README.md                                 # 仓库总览、截图、上手指南与路线图
+├── docs/                                     # 跨平台共享文档与截图资源
+│   ├── 01-competitive-research.md            # 同类记账 App 调研报告
+│   ├── 02-product-and-dev-plan.md            # 产品设计、页面流程与验收标准
+│   ├── 03-architecture-and-schema.md         # 技术选型与跨平台数据契约
+│   └── screenshots/                          # Android / iOS 实机演示截图
+├── Android/                                  # Android 客户端（Kotlin 2.0 + Compose + Room）
+│   ├── core-domain/                          # 纯 Kotlin JVM 领域层（零 Android 依赖）
+│   │   └── src/main/kotlin/com/saifu/domain/
+│   │       ├── model/                        # Account, Category, Tag, Transaction, Budget, Ledger 等
+│   │       ├── repository/                   # SaifuRepository & SaifuPreferences 抽象接口
+│   │       ├── usecase/                      # 余额联动、统计分析、预算/周期/信用卡/分期核心算法
+│   │       ├── util/                         # MoneyFormatter, ExpressionEvaluator, CurrencyConverter, PIN
+│   │       ├── codec/                        # CsvBackupCodec, JsonBackupCodec (v1–v3), BillImportParser
+│   │       └── seed/                         # 默认分类/账户/币种与演示数据生成器
+│   └── app/                                  # Android 应用层（19 个页面 + WorkManager + 小组件）
+│       └── src/main/java/com/saifu/android/
+│           ├── data/                         # Room SQLite (v3 + 显式迁移)、DAO、DataStore
+│           ├── system/                       # WorkManager 后台任务、WebDAV、通知、应用锁、桌面小组件
+│           ├── di/                           # AppContainer 手动依赖注入
+│           └── ui/                           # Material 3 主题、自定义图表/计算器键盘、ViewModels、页面
+└── iOS/                                      # Apple 全家桶原生工程（iOS / iPadOS / macOS）
+    ├── Package.swift / project.yml           # SwiftPM 配置与 XcodeGen 工程描述
+    ├── Saifu.xcodeproj/                      # Xcode 多端工程（Saifu + SaifuWidget）
+    ├── Sources/SaifuCore/                    # 纯 Swift 领域层（与 Android core-domain 1:1 对齐）
+    ├── Tests/SaifuCoreTests/                 # Swift Testing 领域层单元测试
+    ├── SaifuWidget/                          # WidgetKit 桌面与锁屏小组件扩展
+    └── SaifuApp/                             # 自适应 SwiftUI 视图、Services 与 ViewModel
+```
+
+### 核心设计约定
+- **架构分层**：Clean Architecture + 单向数据流（UDF），Android 端 `core-domain` 与 Apple 端 `SaifuCore` 严格保持无 UI/平台耦合，全部核心算法拥有独立单元测试覆盖。
+- **金额精度**：全链路使用整数分（`amountCents: Long / Int64`），分期拆账余数确定性由首期吸收，杜绝浮点数精度丢失。
+- **软删除与完整性**：账户、分类、账本与标签均采用归档机制，保障历史流水统计永不失真。
+
+---
+
+## 🗺 未来计划表（Roadmap）
+
+### 已完成里程碑
+
+| 阶段 | 版本 | 核心交付内容 | 状态 |
+| :--- | :---: | :--- | :---: |
+| **Phase 1 · 核心闭环** | `v1.0` | 3 秒快记与计算器键盘、流水明细、收支日历、多维搜索、多账户原子余额、多维统计报表、自定义发薪日预算、CSV/JSON 备份、深色模式 | ✅ 已完成（Android &amp; Apple） |
+| **Phase 2 · 财务深化** | `v1.1` | 周期记账、二级分类 / 多标签 / 票据图片附件、退款与报销关联核销、信用卡额度 / 免息期提醒与分期计划、每日提醒与 PIN / 生物识别应用锁 | ✅ 已完成（Android &amp; Apple） |
+| **Phase 3 · 多端与协同** | `v2.0` / `v3.0` | iOS / iPadOS / macOS 原生多端客户端、多账本隔离、11+ 多币种汇率换算、微信/支付宝 CSV 导入去重、WebDAV 云同步、桌面与锁屏小组件 | ✅ 已完成（Android &amp; Apple） |
+
+### 后续规划（Phase 4 ~ Phase 5）
+
+| 阶段 | 目标时间窗 | 规划方向 | 具体功能项 | 优先级 |
+| :--- | :---: | :--- | :--- | :---: |
+| **Phase 4.1 · 同步增强与自动化记账** | `2027 Q1` | 零摩擦记账与更稳健的同步 | - **WebDAV 增量合并同步**（基于 `updatedAtEpochMs` + Tombstone 逻辑删除，解决双端同时离线修改冲突）<br>- **票据图片随 WebDAV 同步**（附件按哈希增量上传下载）<br>- **iOS 快捷指令 / App Intents**（支付后自动化弹窗记账、Siri 一句话记账）<br>- **Android 通知监听 / 无障碍半自动记账**（识别微信/支付宝付款通知一键入账） | 🔴 高 |
+| **Phase 4.2 · 智能解析与交互升级** | `2027 Q2` | AI 与自然语言效率 | - **一句话 / 语音本地自然语言记账**（如「午饭牛肉面 32 微信」自动提取分类、金额、账户与标签）<br>- **小票 / 账单截图 OCR 识别入账**（端侧 Vision / ML Kit 离线识别，保护隐私）<br>- **自定义报表周期与更多图表**（年度收支热力图、资产净值折线曲线、现金流桑基图）<br>- **更多平台账单导入**（银行对账单 PDF/CSV、Apple Card、自定义 CSV 映射模板） | 🟡 中 |
+| **Phase 5 · 财务规划与生态拓展** | `2027 H2` | 长期财务健康与共享协作 | - **存钱目标与心愿单（Savings Goals）**（绑定账户/定投进度、达成日期预测）<br>- **实时在线汇率自动刷新**（可选接入公开汇率 API，仍保持离线兜底）<br>- **家庭 / 伴侣共享账本**（基于自托管后端或端到端加密共享同步方案，支持成员分摊）<br>- **数据端到端加密（E2EE）**（WebDAV 快照支持用户口令加密）<br>- **跨端生态与体验打磨**：watchOS / Wear OS 抬腕语音快记、iCloud CloudKit 可选同步、多语言国际化（English / 日本語） | 🟢 探索中 |
+
+> 💬 如果你有希望优先实现的功能或发现 Bug，欢迎通过 Issue 或 Pull Request 参与讨论与共建！
+
+---
+
+## 📚 相关文档与参与贡献
+
+### 延伸文档
+- [同类记账 App 互联网调研报告](docs/01-competitive-research.md)
+- [产品设计、页面跳转与分阶段开发计划](docs/02-product-and-dev-plan.md)
+- [技术选型依据与跨平台数据契约](docs/03-architecture-and-schema.md)
+- [Apple 多端（iOS / iPadOS / macOS）专项说明](iOS/README.md)
+
+### 参与贡献
+1. Fork 本仓库并从 `main` 创建特性分支（如 `feat/webdav-e2ee` 或 `fix/budget-cycle`）。
+2. 若改动涉及跨平台数据字段或领域规则，请确保同步更新 Android `core-domain` 与 Apple `SaifuCore` 及对应单元测试，并保证 Schema 向下兼容。
+3. 提交前请确保两端单元测试全部通过：
+   - Android：`cd Android && ./gradlew :core-domain:test :app:testDebugUnitTest`
+   - Apple：`cd iOS && swift test`
+4. 提交清晰的 Pull Request 描述改动动机、效果截图与验证方式。
