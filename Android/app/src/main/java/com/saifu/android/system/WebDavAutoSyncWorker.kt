@@ -24,12 +24,13 @@ class WebDavAutoSyncWorker(
         val config = container.themePreferences.webDavConfig.first()
         if (!config.isConfigured) return Result.success()
 
-        val now = System.currentTimeMillis()
-        val snapshot = container.repository.createBackupSnapshot(now)
-        val json = JsonBackupCodec.encode(snapshot)
-        val uploadResult = WebDavSyncClient.uploadBackupJson(config, json)
-        return if (uploadResult.isSuccess) {
-            container.themePreferences.updateWebDavLastSync(now)
+        val syncResult = WebDavSyncClient.syncIncremental(
+            config = config,
+            repository = container.repository,
+            preferences = container.themePreferences,
+            attachmentStorage = container.attachmentStorage
+        )
+        return if (syncResult.isSuccess) {
             Result.success()
         } else {
             Result.retry()

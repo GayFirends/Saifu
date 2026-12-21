@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -73,6 +74,7 @@ fun WebDavSyncScreen(
     var username by remember(state.config.username) { mutableStateOf(state.config.username) }
     var password by remember(state.config.password) { mutableStateOf(state.config.password) }
     var remoteFolder by remember(state.config.remoteFolder) { mutableStateOf(state.config.remoteFolder) }
+    var syncAttachments by remember(state.config.syncAttachments) { mutableStateOf(state.config.syncAttachments) }
     var showPassword by remember { mutableStateOf(false) }
     var showPullConfirm by remember { mutableStateOf(false) }
     var autoSyncEnabled by remember { mutableStateOf(WebDavAutoSyncWorker.isEnabled(context)) }
@@ -82,7 +84,8 @@ fun WebDavSyncScreen(
         username = username.trim(),
         password = password,
         remoteFolder = remoteFolder.trim().ifBlank { "/Saifu" },
-        lastSyncEpochMs = state.config.lastSyncEpochMs
+        lastSyncEpochMs = state.config.lastSyncEpochMs,
+        syncAttachments = syncAttachments
     )
 
     LaunchedEffect(state.statusMessage) {
@@ -124,7 +127,7 @@ fun WebDavSyncScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV 服务，使用全量 JSON 快照进行多端备份与恢复。",
+                        text = "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV 服务。升级至 Schema v4 双向增量合并（基于 updatedAtEpochMs 与 Tombstone 逻辑删除），支持票据图片按 SHA-256 哈希增量同步，兼容历史 v3 快照。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.subtleText
                     )
@@ -211,9 +214,30 @@ fun WebDavSyncScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("每日自动云备份", style = MaterialTheme.typography.bodyMedium)
+                            Text("同步票据图片附件", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                text = "联网时每天后台自动上传最新全量快照",
+                                text = "按 SHA-256 哈希增量上传/下载附件至 attachments/ 目录",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.subtleText
+                            )
+                        }
+                        Switch(
+                            checked = syncAttachments,
+                            onCheckedChange = { checked ->
+                                syncAttachments = checked
+                                viewModel.saveConfig(currentConfig().copy(syncAttachments = checked))
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("每日自动双向增量同步", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "联网时每天后台自动拉取合并云端变更并回推最新快照",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.subtleText
                             )
@@ -227,22 +251,36 @@ fun WebDavSyncScreen(
                         )
                     }
                     Button(
-                        onClick = { viewModel.pushToCloud(currentConfig()) },
+                        onClick = { viewModel.syncIncremental(currentConfig()) },
                         enabled = !state.isBusy && serverUrl.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Rounded.CloudUpload, contentDescription = null)
+                        Icon(Icons.Rounded.CloudSync, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (state.isBusy) "同步中..." else "上传到云端 (Push)")
+                        Text(if (state.isBusy) "同步中..." else "双向增量合并同步（推荐）")
                     }
-                    OutlinedButton(
-                        onClick = { showPullConfirm = true },
-                        enabled = !state.isBusy && serverUrl.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Rounded.CloudDownload, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("从云端拉取恢复 (Pull)")
+                        OutlinedButton(
+                            onClick = { viewModel.pushToCloud(currentConfig()) },
+                            enabled = !state.isBusy && serverUrl.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("覆盖上传")
+                        }
+                        OutlinedButton(
+                            onClick = { showPullConfirm = true },
+                            enabled = !state.isBusy && serverUrl.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("覆盖拉取")
+                        }
                     }
                 }
             }

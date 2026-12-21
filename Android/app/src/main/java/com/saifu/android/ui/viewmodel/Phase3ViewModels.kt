@@ -2,6 +2,7 @@ package com.saifu.android.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.saifu.android.system.AttachmentStorage
 import com.saifu.android.system.WebDavSyncClient
 import com.saifu.domain.codec.BillImportParser
 import com.saifu.domain.codec.JsonBackupCodec
@@ -376,7 +377,8 @@ data class WebDavSyncUiState(
 
 class WebDavSyncViewModel(
     private val repository: SaifuRepository,
-    private val preferences: SaifuPreferences
+    private val preferences: SaifuPreferences,
+    private val attachmentStorage: AttachmentStorage? = null
 ) : ViewModel() {
 
     private val isBusyFlow = MutableStateFlow(false)
@@ -419,6 +421,42 @@ class WebDavSyncViewModel(
         }
     }
 
+    /**
+     * Phase 4.1 recommended bidirectional incremental merge sync (LWW + Tombstones + SHA-256 attachments).
+     */
+    fun syncIncremental(config: WebDavConfig) {
+        val storage = attachmentStorage
+        if (storage == null) {
+            pushToCloud(config)
+            return
+        }
+        viewModelScope.launch {
+            isBusyFlow.value = true
+            preferences.saveWebDavConfig(config)
+            val result = WebDavSyncClient.syncIncremental(
+                config = config,
+                repository = repository,
+                preferences = preferences,
+                attachmentStorage = storage
+            )
+            statusFlow.value = result.fold(
+                onSuccess = { report ->
+                    val detail = if (report.remoteCreatedFresh) {
+                        "已首次同步至云端（${report.mergedTransactionCount} 笔流水，上传附件 ${report.uploadedAttachments} 张）"
+                    } else {
+                        val s = report.mergeSummary
+                        "双向合并同步完成：共 ${report.mergedTransactionCount} 笔流水（新增 ${s.addedFromRemoteCount}、更新 ${s.updatedFromRemoteCount}、删除 ${s.deletedByTombstoneCount}），附件 ↑${report.uploadedAttachments} / ↓${report.downloadedAttachments}"
+                    }
+                    detail to false
+                },
+                onFailure = { e ->
+                    (e.message ?: "双向增量同步失败") to true
+                }
+            )
+            isBusyFlow.value = false
+        }
+    }
+
     fun pushToCloud(config: WebDavConfig) {
         viewModelScope.launch {
             isBusyFlow.value = true
@@ -426,13 +464,23 @@ class WebDavSyncViewModel(
             try {
                 val now = System.currentTimeMillis()
                 val startDay = preferences.budgetStartDay.first()
-                val snapshot = repository.createBackupSnapshot(now).copy(budgetStartDay = startDay)
+                val rawSnapshot = repository.createBackupSnapshot(now).copy(budgetStartDay = startDay)
+                val snapshot = attachmentStorage?.prepareSnapshotWithAttachments(rawSnapshot) ?: rawSnapshot
+                var uploadedAttachments = 0
+                if (config.syncAttachments && attachmentStorage != null) {
+                    for (item in snapshot.attachments) {
+                        val bytes = attachmentStorage.readAttachmentBytesByHash(item.sha256) ?: continue
+                        if (WebDavSyncClient.uploadAttachmentBytes(config, item.sha256, bytes).getOrDefault(false)) {
+                            uploadedAttachments++
+                        }
+                    }
+                }
                 val rawJson = JsonBackupCodec.encode(snapshot)
                 val uploadResult = WebDavSyncClient.uploadBackupJson(config, rawJson)
                 uploadResult.fold(
                     onSuccess = {
                         preferences.updateWebDavLastSync(now)
-                        statusFlow.value = "已成功上传最新全量备份至 WebDAV（含 ${snapshot.transactions.size} 笔流水）" to false
+                        statusFlow.value = "已强制推送至云端（Schema v4，${snapshot.transactions.size} 笔流水，新上传附件 $uploadedAttachments 张）" to false
                     },
                     onFailure = { e ->
                         statusFlow.value = (e.message ?: "上传失败") to true
@@ -456,10 +504,26 @@ class WebDavSyncViewModel(
                     val decoded = JsonBackupCodec.decode(rawJson)
                     decoded.fold(
                         onSuccess = { snapshot ->
+                            var downloadedAttachments = 0
+                            if (config.syncAttachments && attachmentStorage != null) {
+                                val hashes = snapshot.transactions
+                                    .flatMap { it.attachmentPaths }
+                                    .mapNotNull { com.saifu.domain.usecase.SnapshotMerger.extractAttachmentHash(it) }
+                                    .toSet()
+                                for (hash in hashes) {
+                                    if (!attachmentStorage.hasLocalAttachment(hash)) {
+                                        val bytes = WebDavSyncClient.downloadAttachmentBytes(config, hash).getOrNull()
+                                        if (bytes != null) {
+                                            attachmentStorage.saveDownloadedAttachment(hash, bytes)
+                                            downloadedAttachments++
+                                        }
+                                    }
+                                }
+                            }
                             repository.restoreBackupSnapshot(snapshot)
                             preferences.setBudgetStartDay(snapshot.budgetStartDay)
                             preferences.updateWebDavLastSync(System.currentTimeMillis())
-                            statusFlow.value = "已从 WebDAV 恢复全量数据（${snapshot.transactions.size} 笔流水，Schema v${snapshot.schemaVersion}）" to false
+                            statusFlow.value = "已从云端覆盖恢复（${snapshot.transactions.size} 笔流水，Schema v${snapshot.schemaVersion}，下载附件 $downloadedAttachments 张）" to false
                         },
                         onFailure = { e ->
                             statusFlow.value = "云端备份解析失败：${e.message}" to true

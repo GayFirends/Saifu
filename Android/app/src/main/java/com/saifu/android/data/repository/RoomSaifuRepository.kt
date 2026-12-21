@@ -14,6 +14,8 @@ import com.saifu.domain.model.InstallmentStatus
 import com.saifu.domain.model.Ledger
 import com.saifu.domain.model.RecurringRule
 import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SyncEntityType
+import com.saifu.domain.model.SyncTombstone
 import com.saifu.domain.model.Tag
 import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.TransactionType
@@ -22,6 +24,7 @@ import com.saifu.domain.seed.DefaultSeedData
 import com.saifu.domain.usecase.BalanceDeltaCalculator
 import com.saifu.domain.usecase.InstallmentCalculator
 import com.saifu.domain.usecase.RecurringScheduleCalculator
+import com.saifu.domain.usecase.SnapshotMerger
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.time.LocalDate
@@ -40,6 +43,7 @@ class RoomSaifuRepository(
     private val installmentPlanDao = db.installmentPlanDao()
     private val ledgerDao = db.ledgerDao()
     private val currencyRateDao = db.currencyRateDao()
+    private val syncTombstoneDao = db.syncTombstoneDao()
 
     override fun observeAccounts(includeArchived: Boolean): Flow<List<Account>> {
         val flow = if (includeArchived) accountDao.observeAll() else accountDao.observeActive()
@@ -170,6 +174,7 @@ class RoomSaifuRepository(
                 val linked = transactionDao.getByRelatedTransactionId(transactionId).map { it.toDomain() }
                 for (child in linked) {
                     transactionDao.deleteById(child.id)
+                    syncTombstoneDao.upsert(SyncTombstone(SyncEntityType.TRANSACTION, child.id.toString(), now).toEntity())
                     for ((accountId, delta) in BalanceDeltaCalculator.deltasForDelete(child)) {
                         accountDao.adjustBalance(accountId, delta, now)
                     }
@@ -179,6 +184,7 @@ class RoomSaifuRepository(
             // 2. Delete the target transaction and revert its balance deltas
             val deltas = BalanceDeltaCalculator.deltasForDelete(existing)
             transactionDao.deleteById(transactionId)
+            syncTombstoneDao.upsert(SyncTombstone(SyncEntityType.TRANSACTION, transactionId.toString(), now).toEntity())
             for ((accountId, delta) in deltas) {
                 accountDao.adjustBalance(accountId, delta, now)
             }
@@ -318,19 +324,21 @@ class RoomSaifuRepository(
     }
 
     override suspend fun upsertCategory(category: Category): Long {
-        return categoryDao.insert(category.toEntity())
+        val now = System.currentTimeMillis()
+        return categoryDao.insert(category.copy(updatedAtEpochMs = now).toEntity())
     }
 
     override suspend fun setCategoryArchived(categoryId: Long, archived: Boolean) {
-        categoryDao.setArchived(categoryId, archived)
+        categoryDao.setArchived(categoryId, archived, System.currentTimeMillis())
     }
 
     override suspend fun upsertTag(tag: Tag): Long {
-        return tagDao.insert(tag.toEntity())
+        val now = System.currentTimeMillis()
+        return tagDao.insert(tag.copy(updatedAtEpochMs = now).toEntity())
     }
 
     override suspend fun setTagArchived(tagId: Long, archived: Boolean) {
-        tagDao.setArchived(tagId, archived)
+        tagDao.setArchived(tagId, archived, System.currentTimeMillis())
     }
 
     override suspend fun upsertBudget(budget: Budget): Long {
@@ -351,7 +359,20 @@ class RoomSaifuRepository(
     }
 
     override suspend fun deleteBudget(budgetId: Long) {
-        budgetDao.deleteById(budgetId)
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val target = budgetDao.getAllOnce().firstOrNull { it.id == budgetId }
+            budgetDao.deleteById(budgetId)
+            if (target != null) {
+                syncTombstoneDao.upsert(
+                    SyncTombstone(
+                        SyncEntityType.BUDGET,
+                        SnapshotMerger.budgetSemanticKey(target.ledgerId, target.yearMonth, target.categoryId),
+                        now
+                    ).toEntity()
+                )
+            }
+        }
     }
 
     override suspend fun clearBudgetForPeriod(yearMonth: String, categoryId: Long?) {
@@ -387,11 +408,26 @@ class RoomSaifuRepository(
     }
 
     override suspend fun resetBudgetOverride(yearMonth: String, categoryId: Long?) {
+        val now = System.currentTimeMillis()
         db.withTransaction {
+            val existing = if (categoryId == null) {
+                budgetDao.findTotalBudget(yearMonth)
+            } else {
+                budgetDao.findCategoryBudget(yearMonth, categoryId)
+            }
             if (categoryId == null) {
                 budgetDao.deleteTotalBudget(yearMonth)
             } else {
                 budgetDao.deleteCategoryBudget(yearMonth, categoryId)
+            }
+            if (existing != null) {
+                syncTombstoneDao.upsert(
+                    SyncTombstone(
+                        SyncEntityType.BUDGET,
+                        SnapshotMerger.budgetSemanticKey(existing.ledgerId, yearMonth, categoryId),
+                        now
+                    ).toEntity()
+                )
             }
         }
     }
@@ -412,7 +448,11 @@ class RoomSaifuRepository(
     }
 
     override suspend fun deleteRecurringRule(ruleId: Long) {
-        recurringRuleDao.deleteById(ruleId)
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            recurringRuleDao.deleteById(ruleId)
+            syncTombstoneDao.upsert(SyncTombstone(SyncEntityType.RECURRING_RULE, ruleId.toString(), now).toEntity())
+        }
     }
 
     override suspend fun executeRecurringRuleNow(
@@ -512,7 +552,11 @@ class RoomSaifuRepository(
     }
 
     override suspend fun deleteInstallmentPlan(planId: Long) {
-        installmentPlanDao.deleteById(planId)
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            installmentPlanDao.deleteById(planId)
+            syncTombstoneDao.upsert(SyncTombstone(SyncEntityType.INSTALLMENT_PLAN, planId.toString(), now).toEntity())
+        }
     }
 
     override suspend fun cancelInstallmentPlan(planId: Long) {
@@ -672,7 +716,8 @@ class RoomSaifuRepository(
                 recurringRules = recurringRuleDao.getAllOnce().map { it.toDomain() },
                 installmentPlans = installmentPlanDao.getAllOnce().map { it.toDomain() },
                 ledgers = ledgerDao.getAllOnce().map { it.toDomain() },
-                currencyRates = currencyRateDao.getAllOnce().map { it.toDomain() }
+                currencyRates = currencyRateDao.getAllOnce().map { it.toDomain() },
+                tombstones = syncTombstoneDao.getAllOnce().mapNotNull { it.toDomain() }
             )
         }
     }
@@ -689,6 +734,7 @@ class RoomSaifuRepository(
             accountDao.deleteAll()
             ledgerDao.deleteAll()
             currencyRateDao.deleteAll()
+            syncTombstoneDao.deleteAll()
 
             val ledgersToRestore = snapshot.ledgers.ifEmpty { DefaultSeedData.defaultLedgers(now) }
             ledgerDao.insertAll(ledgersToRestore.map { it.toEntity() })
@@ -709,6 +755,9 @@ class RoomSaifuRepository(
                 installmentPlanDao.insertAll(snapshot.installmentPlans.map { it.toEntity() })
             }
             transactionDao.insertAll(snapshot.transactions.map { it.toEntity() })
+            if (snapshot.tombstones.isNotEmpty()) {
+                syncTombstoneDao.upsertAll(snapshot.tombstones.map { it.toEntity() })
+            }
         }
     }
 

@@ -37,6 +37,7 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
     private val webDavPasswordKey = stringPreferencesKey("webdav_password")
     private val webDavRemoteFolderKey = stringPreferencesKey("webdav_remote_folder")
     private val webDavLastSyncEpochMsKey = longPreferencesKey("webdav_last_sync_epoch_ms")
+    private val webDavSyncAttachmentsKey = booleanPreferencesKey("webdav_sync_attachments")
 
     override val themeMode: Flow<ThemeMode> = context.saifuPrefsDataStore.data.map { prefs ->
         val raw = prefs[themeKey] ?: ThemeMode.SYSTEM.name
@@ -81,7 +82,8 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
             username = prefs[webDavUsernameKey].orEmpty(),
             password = prefs[webDavPasswordKey].orEmpty(),
             remoteFolder = prefs[webDavRemoteFolderKey]?.takeIf { it.isNotBlank() } ?: "/Saifu",
-            lastSyncEpochMs = prefs[webDavLastSyncEpochMsKey]
+            lastSyncEpochMs = prefs[webDavLastSyncEpochMsKey],
+            syncAttachments = prefs[webDavSyncAttachmentsKey] ?: true
         )
     }
 
@@ -136,6 +138,7 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
             prefs[webDavUsernameKey] = config.username.trim()
             prefs[webDavPasswordKey] = config.password
             prefs[webDavRemoteFolderKey] = config.remoteFolder.trim().ifBlank { "/Saifu" }
+            prefs[webDavSyncAttachmentsKey] = config.syncAttachments
         }
     }
 

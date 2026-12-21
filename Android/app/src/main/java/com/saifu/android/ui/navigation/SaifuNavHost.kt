@@ -461,7 +461,11 @@ fun SaifuAppRoot(
             composable(Routes.WEBDAV_SYNC) {
                 val vm: WebDavSyncViewModel = viewModel(
                     factory = viewModelFactory {
-                        WebDavSyncViewModel(container.repository, container.themePreferences)
+                        WebDavSyncViewModel(
+                            repository = container.repository,
+                            preferences = container.themePreferences,
+                            attachmentStorage = container.attachmentStorage
+                        )
                     }
                 )
                 WebDavSyncScreen(

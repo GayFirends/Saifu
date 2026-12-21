@@ -15,6 +15,8 @@ import com.saifu.domain.model.Ledger
 import com.saifu.domain.model.RecurrenceFrequency
 import com.saifu.domain.model.RecurringRule
 import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SyncEntityType
+import com.saifu.domain.model.SyncTombstone
 import com.saifu.domain.model.Tag
 import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.TransactionType
@@ -68,7 +70,8 @@ data class CategoryEntity(
     val parentId: Long?,
     val isSystem: Boolean,
     val isArchived: Boolean,
-    val sortOrder: Int
+    val sortOrder: Int,
+    val updatedAtEpochMs: Long = 0L
 )
 
 @Entity(tableName = "tags")
@@ -77,7 +80,18 @@ data class TagEntity(
     val name: String,
     val colorHex: String,
     val isArchived: Boolean,
-    val sortOrder: Int
+    val sortOrder: Int,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Entity(
+    tableName = "sync_tombstones",
+    primaryKeys = ["entityType", "entityKey"]
+)
+data class SyncTombstoneEntity(
+    val entityType: String,
+    val entityKey: String,
+    val deletedAtEpochMs: Long
 )
 
 @Entity(
@@ -250,7 +264,8 @@ fun CategoryEntity.toDomain(): Category = Category(
     parentId = parentId,
     isSystem = isSystem,
     isArchived = isArchived,
-    sortOrder = sortOrder
+    sortOrder = sortOrder,
+    updatedAtEpochMs = updatedAtEpochMs
 )
 
 fun Category.toEntity(): CategoryEntity = CategoryEntity(
@@ -262,7 +277,8 @@ fun Category.toEntity(): CategoryEntity = CategoryEntity(
     parentId = parentId,
     isSystem = isSystem,
     isArchived = isArchived,
-    sortOrder = sortOrder
+    sortOrder = sortOrder,
+    updatedAtEpochMs = updatedAtEpochMs
 )
 
 fun TagEntity.toDomain(): Tag = Tag(
@@ -270,7 +286,8 @@ fun TagEntity.toDomain(): Tag = Tag(
     name = name,
     colorHex = colorHex,
     isArchived = isArchived,
-    sortOrder = sortOrder
+    sortOrder = sortOrder,
+    updatedAtEpochMs = updatedAtEpochMs
 )
 
 fun Tag.toEntity(): TagEntity = TagEntity(
@@ -278,7 +295,23 @@ fun Tag.toEntity(): TagEntity = TagEntity(
     name = name,
     colorHex = colorHex,
     isArchived = isArchived,
-    sortOrder = sortOrder
+    sortOrder = sortOrder,
+    updatedAtEpochMs = updatedAtEpochMs
+)
+
+fun SyncTombstoneEntity.toDomain(): SyncTombstone? {
+    val parsed = runCatching { SyncEntityType.valueOf(entityType) }.getOrNull() ?: return null
+    return SyncTombstone(
+        entityType = parsed,
+        entityKey = entityKey,
+        deletedAtEpochMs = deletedAtEpochMs
+    )
+}
+
+fun SyncTombstone.toEntity(): SyncTombstoneEntity = SyncTombstoneEntity(
+    entityType = entityType.name,
+    entityKey = entityKey,
+    deletedAtEpochMs = deletedAtEpochMs
 )
 
 fun TransactionEntity.toDomain(): Transaction = Transaction(

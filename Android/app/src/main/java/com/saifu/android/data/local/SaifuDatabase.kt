@@ -17,9 +17,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecurringRuleEntity::class,
         InstallmentPlanEntity::class,
         LedgerEntity::class,
-        CurrencyRateEntity::class
+        CurrencyRateEntity::class,
+        SyncTombstoneEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SaifuDatabase : RoomDatabase() {
@@ -32,6 +33,7 @@ abstract class SaifuDatabase : RoomDatabase() {
     abstract fun installmentPlanDao(): InstallmentPlanDao
     abstract fun ledgerDao(): LedgerDao
     abstract fun currencyRateDao(): CurrencyRateDao
+    abstract fun syncTombstoneDao(): SyncTombstoneDao
 
     companion object {
         private const val DB_NAME = "saifu_ledger.db"
@@ -168,13 +170,30 @@ abstract class SaifuDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE categories ADD COLUMN updatedAtEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tags ADD COLUMN updatedAtEpochMs INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_tombstones (
+                        entityType TEXT NOT NULL,
+                        entityKey TEXT NOT NULL,
+                        deletedAtEpochMs INTEGER NOT NULL,
+                        PRIMARY KEY(entityType, entityKey)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): SaifuDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 SaifuDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }

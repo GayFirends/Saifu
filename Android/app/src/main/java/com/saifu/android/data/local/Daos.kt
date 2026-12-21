@@ -72,8 +72,8 @@ interface CategoryDao {
     @Update
     suspend fun update(entity: CategoryEntity)
 
-    @Query("UPDATE categories SET isArchived = :archived WHERE id = :categoryId")
-    suspend fun setArchived(categoryId: Long, archived: Boolean)
+    @Query("UPDATE categories SET isArchived = :archived, updatedAtEpochMs = :updatedAt WHERE id = :categoryId")
+    suspend fun setArchived(categoryId: Long, archived: Boolean, updatedAt: Long)
 
     @Query("DELETE FROM categories")
     suspend fun deleteAll()
@@ -99,8 +99,8 @@ interface TagDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(entities: List<TagEntity>)
 
-    @Query("UPDATE tags SET isArchived = :archived WHERE id = :tagId")
-    suspend fun setArchived(tagId: Long, archived: Boolean)
+    @Query("UPDATE tags SET isArchived = :archived, updatedAtEpochMs = :updatedAt WHERE id = :tagId")
+    suspend fun setArchived(tagId: Long, archived: Boolean, updatedAt: Long)
 
     @Query("DELETE FROM tags")
     suspend fun deleteAll()
@@ -289,5 +289,20 @@ interface CurrencyRateDao {
     suspend fun insertAll(entities: List<CurrencyRateEntity>)
 
     @Query("DELETE FROM currency_rates")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SyncTombstoneDao {
+    @Query("SELECT * FROM sync_tombstones")
+    suspend fun getAllOnce(): List<SyncTombstoneEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: SyncTombstoneEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<SyncTombstoneEntity>)
+
+    @Query("DELETE FROM sync_tombstones")
     suspend fun deleteAll()
 }

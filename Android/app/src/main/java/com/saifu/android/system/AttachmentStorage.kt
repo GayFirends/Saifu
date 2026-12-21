@@ -4,11 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.saifu.domain.model.AttachmentManifestItem
+import com.saifu.domain.model.BackupSnapshot
+import com.saifu.domain.usecase.SnapshotMerger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
-import java.util.UUID
+import java.security.MessageDigest
 
 class AttachmentStorage(private val context: Context) {
 
@@ -16,7 +19,22 @@ class AttachmentStorage(private val context: Context) {
         get() = File(context.filesDir, "attachments").apply { if (!exists()) mkdirs() }
 
     /**
-     * Copies and downscales a picked image URI into app-private storage, returning its absolute file path.
+     * Resolves a stored attachment reference (either portable `<sha256>.jpg` filename or legacy absolute path)
+     * into a local File inside app-private storage (or the legacy absolute File if it exists).
+     */
+    fun resolveFile(pathOrFileName: String): File {
+        val trimmed = pathOrFileName.trim()
+        if (trimmed.startsWith("/")) {
+            val direct = File(trimmed)
+            if (direct.exists()) return direct
+        }
+        val portableName = SnapshotMerger.normalizePortableAttachmentName(trimmed)
+        return File(attachmentsDir, portableName)
+    }
+
+    /**
+     * Copies and downscales a picked image URI into app-private storage, named by its content SHA-256
+     * (`<sha256>.jpg`) for cross-platform deduplication and WebDAV incremental sync.
      */
     suspend fun importFromUri(uri: Uri, maxDimensionPx: Int = 1600): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -31,18 +49,106 @@ class AttachmentStorage(private val context: Context) {
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: error("图片解码失败")
 
-            val destFile = File(attachmentsDir, "receipt_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg")
-            FileOutputStream(destFile).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            }
+            val bytesOut = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bytesOut)
             bitmap.recycle()
-            destFile.absolutePath
+            val jpegBytes = bytesOut.toByteArray()
+            val hash = sha256Hex(jpegBytes)
+            val fileName = "$hash.jpg"
+            val destFile = File(attachmentsDir, fileName)
+            if (!destFile.exists()) {
+                destFile.writeBytes(jpegBytes)
+            }
+            fileName
         }
+    }
+
+    /**
+     * Migrates any legacy absolute/non-hashed attachment file to `<sha256>.jpg` and returns the
+     * portable filename + manifest item if the file exists locally.
+     */
+    suspend fun normalizeAndManifest(pathOrFileName: String): Pair<String, AttachmentManifestItem?> =
+        withContext(Dispatchers.IO) {
+            val file = resolveFile(pathOrFileName)
+            if (!file.exists() || !file.isFile) {
+                return@withContext SnapshotMerger.normalizePortableAttachmentName(pathOrFileName) to null
+            }
+            val existingHash = SnapshotMerger.extractAttachmentHash(file.name)
+            if (existingHash != null) {
+                val portable = "$existingHash.jpg"
+                val canonicalFile = File(attachmentsDir, portable)
+                if (file.canonicalPath != canonicalFile.canonicalPath && !canonicalFile.exists()) {
+                    file.copyTo(canonicalFile, overwrite = false)
+                }
+                return@withContext portable to AttachmentManifestItem(
+                    sha256 = existingHash,
+                    fileName = portable,
+                    sizeBytes = canonicalFile.length(),
+                    updatedAtEpochMs = canonicalFile.lastModified()
+                )
+            }
+            val bytes = file.readBytes()
+            val hash = sha256Hex(bytes)
+            val portable = "$hash.jpg"
+            val dest = File(attachmentsDir, portable)
+            if (!dest.exists()) {
+                dest.writeBytes(bytes)
+            }
+            portable to AttachmentManifestItem(
+                sha256 = hash,
+                fileName = portable,
+                sizeBytes = dest.length(),
+                updatedAtEpochMs = dest.lastModified()
+            )
+        }
+
+    /**
+     * Prepares a BackupSnapshot with portable `<sha256>.jpg` attachment paths and populated manifest items.
+     */
+    suspend fun prepareSnapshotWithAttachments(snapshot: BackupSnapshot): BackupSnapshot = withContext(Dispatchers.IO) {
+        val manifestByHash = linkedMapOf<String, AttachmentManifestItem>()
+        for (existing in snapshot.attachments) {
+            manifestByHash[existing.sha256.lowercase()] = existing
+        }
+
+        val normalizedTxs = snapshot.transactions.map { tx ->
+            if (tx.attachmentPaths.isEmpty()) return@map tx
+            val portablePaths = mutableListOf<String>()
+            for (path in tx.attachmentPaths) {
+                val (portable, item) = normalizeAndManifest(path)
+                portablePaths.add(portable)
+                if (item != null) {
+                    manifestByHash[item.sha256] = item
+                }
+            }
+            tx.copy(attachmentPaths = portablePaths.distinct())
+        }
+
+        snapshot.copy(
+            transactions = normalizedTxs,
+            attachments = manifestByHash.values.sortedBy { it.sha256 }
+        )
+    }
+
+    suspend fun readAttachmentBytesByHash(hash: String): ByteArray? = withContext(Dispatchers.IO) {
+        val file = File(attachmentsDir, "${hash.lowercase()}.jpg")
+        if (file.exists() && file.isFile) runCatching { file.readBytes() }.getOrNull() else null
+    }
+
+    suspend fun saveDownloadedAttachment(hash: String, bytes: ByteArray): File = withContext(Dispatchers.IO) {
+        val dest = File(attachmentsDir, "${hash.lowercase()}.jpg")
+        dest.writeBytes(bytes)
+        dest
+    }
+
+    fun hasLocalAttachment(hash: String): Boolean {
+        val file = File(attachmentsDir, "${hash.lowercase()}.jpg")
+        return file.exists() && file.isFile && file.length() > 0L
     }
 
     suspend fun decodeBitmap(path: String, maxDimensionPx: Int = 1200): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
-            val file = File(path)
+            val file = resolveFile(path)
             if (!file.exists()) return@runCatching null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -55,11 +161,16 @@ class AttachmentStorage(private val context: Context) {
 
     fun deleteIfOwned(path: String) {
         runCatching {
-            val file = File(path)
+            val file = resolveFile(path)
             if (file.exists() && file.canonicalPath.startsWith(attachmentsDir.canonicalPath)) {
                 file.delete()
             }
         }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
