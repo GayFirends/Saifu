@@ -1,51 +1,55 @@
-# Saifu（财簿）iOS 客户端（Swift + SwiftUI）
+# Saifu（财簿）Apple 多端客户端（iOS / iPadOS / macOS）
 
-基于 Android 版本跨平台数据契约（Schema v1/v2/v3）构建的纯原生 iOS 客户端，当前已完成 **Phase 1 MVP** 及 **纯 Swift 领域层 `SaifuCore`**。
+基于 Android 版本跨平台数据契约（Schema v1/v2/v3）构建的纯原生 Swift + SwiftUI 客户端，遵循 Apple Human Interface Guidelines，单工程原生支持 **iOS 17+**、**iPadOS 17+** 与 **macOS 14+**。当前已完成 **Phase 1 MVP**、**Phase 2（F10–F14）** 与 **Phase 3（F15–F19）** 全量功能。
+
+## 已完成功能（v3.0.0 · Phase 1 + Phase 2 + Phase 3）
+
+- **Phase 1 核心记账**：原子余额仓储、计算器四则运算键盘、日历/多维度搜索、Swift Charts 统计图表、自定义发薪日预算周期与跨期顺延、多账户净资产、UTF-8 BOM CSV 导出与 Schema v1–v3 JSON 备份互通。
+- **F10 周期记账**：支持按天 / 工作日 / 按周 / 按月 / 按年重复规则、起止日期、启动自动补记、立即入账与启停切换。
+- **F11 二级分类、多标签与票据附件**：树形分类管理、记账页二级分类子条、统计页「一级汇总 / 二级明细」切换、父分类预算自动归集、多标签管理与筛选、`PhotosPicker` 本地 JPEG 压缩票据图片预览。
+- **F12 退款与报销管理**：支出支持单笔/多笔部分退款（校验累计退款 ≤ 原支出，冲减原支出统计/预算不虚增收入）；支持标记「待报销」并在独立报销管理页进行单笔/批量报销入账。
+- **F13 信用卡进阶管理与分期**：信用卡额度利用率进度条、可用额度、还款倒计时、当日刷卡免息期测算；分期计划 CRUD、首期吸收余数分分摊、自动/手动入账下一期、按剩余本金提前结清。
+- **F14 每日提醒与应用锁**：`UserNotifications` 每日定时记账提醒与信用卡还款提醒；4–6 位随机盐值 SHA-256 PIN 应用锁 + Face ID / Touch ID（`LocalAuthentication`）生物识别解锁，支持冷启动与切入后台超时自动锁定。
+- **F15 多账本隔离**：支持自定义名称、图标、配色与本位币的多账本 CRUD、归档/恢复、设为默认账本；流水、预算、周期规则与分期计划按账本严格隔离，账户资产全局共享；支持在 iPhone 顶部栏与 iPad/macOS 侧边栏一键切换账本。
+- **F16 多币种与汇率管理**：内置 11 种常用货币（锚定 CNY）及自定义币种 CRUD、快捷汇率换算器与恢复默认汇率；账户与交易均支持独立币种，外币流水/资产自动显示本位币折算预览，统计/预算/净资产/日历/报销全链路多币种聚合。
+- **F17 微信/支付宝账单导入**：支持 UTF-8 / UTF-8 BOM / UTF-16 / GB18030 (GBK) 智能编码解码，自动识别微信支付与支付宝 CSV 表头、过滤关闭/退款/不计收支行、关键词自动归类、交易单号与指纹双重去重、逐条分类微调及原子批量导入。
+- **F18 WebDAV 云同步**：原生 `URLSession` WebDAV 客户端（Basic Auth，密码优先 Keychain 持久化），内置坚果云 / Nextcloud 快捷预设，支持连接测试（`OPTIONS`/`PROPFIND`）、`MKCOL`+`PUT` 推送备份、`GET` 拉取恢复及后台静默自动同步，与 Android 端 `<remoteFolder>/saifu-backup-v3.json`（Schema v3）完全互通。
+- **F19 WidgetKit 桌面与锁屏小组件**：内嵌 `SaifuWidget.appex` 扩展，支持小/中号桌面小组件及 iOS 锁屏矩形/圆形小组件，展示当前账本本月收支与预算进度，并通过 `saifu://quick-add?type=expense|income|transfer` 深链一键拉起记一笔弹窗（兼容应用锁解锁后自动续跳）。
 
 ## 目录结构
 
 ```text
 iOS/
 ├── Package.swift                 # SaifuCore Swift Package（支持命令行 swift test）
-├── project.yml                   # XcodeGen 工程配置（用于生成 Saifu.xcodeproj）
+├── Saifu.xcodeproj/              # 原生多端 Xcode 工程（Saifu + SaifuWidget）
 ├── Sources/SaifuCore/            # 纯 Swift 领域层（与 Android core-domain 1:1 对齐）
-│   ├── Models/                   # 跨平台数据模型与 BackupSnapshot (Schema v1-v3)
-│   ├── Utils/                    # MoneyFormatter, ExpressionEvaluator, CurrencyConverter
-│   ├── UseCases/                 # BalanceDeltaCalculator, BudgetCycleCalculator, LedgerAnalytics
-│   ├── Codec/                    # CsvBackupCodec (UTF-8 BOM) & JsonBackupCodec (v1/v2/v3)
-│   ├── Seed/                     # 默认账户/分类与演示数据
+│   ├── Models/                   # 跨平台数据模型、CalendarDate 与 BackupSnapshot (Schema v1–v3)
+│   ├── Utils/                    # MoneyFormatter, ExpressionEvaluator, CurrencyConverter, PinSecurityHelper
+│   ├── UseCases/                 # BalanceDelta, BudgetCycle, LedgerAnalytics, RecurringSchedule, CreditCard, Installment
+│   ├── Codec/                    # CsvBackupCodec, JsonBackupCodec (v1/v2/v3), BillImportParser (WeChat/Alipay)
+│   ├── Seed/                     # 默认一/二级分类、账户、多账本与 11 币种汇率
 │   └── Store/                    # SaifuDataStore 离线原子持久化仓储
-├── Tests/SaifuCoreTests/         # Swift Testing 单元测试
-└── SaifuApp/                     # iOS 17+ SwiftUI 界面（Phase 1 MVP）
-    ├── SaifuApp.swift
+├── Tests/SaifuCoreTests/         # Swift Testing 领域层单元测试（14 项全通过）
+├── SaifuWidget/                  # WidgetKit 桌面与锁屏小组件扩展（iOS / iPadOS / macOS）
+└── SaifuApp/                     # iOS / iPadOS / macOS 自适应 SwiftUI 界面
+    ├── SaifuApp.swift            # 入口、⌘N 快捷键、saifu:// 深链路由、应用锁与后台 WebDAV 自动同步
     ├── ViewModel/SaifuAppState.swift
-    ├── Components/               # 主题、SF Symbols 图标映射、计算器键盘、环形图/柱状图
-    └── Views/                    # 明细、记一笔、日历、搜索、统计、资产、预算、我的
+    ├── Services/                 # AttachmentStorage, NotificationManager, AppLockController, BillFileDecoder, WebDavSyncClient, WidgetSnapshotBridge
+    ├── Components/               # 语义自适应主题、SF Symbols 映射、计算器键盘、Swift Charts
+    └── Views/                    # 明细、记一笔、日历、搜索、统计、资产、预算、周期、分类与标签、报销、分期、多账本、币种汇率、账单导入、WebDAV、应用锁、设置
 ```
 
-## 运行领域层单元测试（无需 Xcode）
+## 运行测试与构建
 
-在 `iOS/` 目录下执行：
+1. 运行纯 Swift 领域层单元测试：
 
 ```bash
-cd iOS
-swift test
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+cd iOS && swift test
 ```
 
-## 在 Xcode 中构建并运行 iOS App
-
-1. 安装 **Xcode 16+**（确保 `xcode-select` 指向 `/Applications/Xcode.app/Contents/Developer`）。
-2. 使用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 生成 `.xcodeproj` 并打开：
+2. 直接在 Xcode 中打开并选择 iPhone / iPad 模拟器或 My Mac 运行：
 
 ```bash
-cd iOS
-brew install xcodegen   # 如尚未安装
-xcodegen generate
-open Saifu.xcodeproj
+open iOS/Saifu.xcodeproj
 ```
-
-3. 选择任意 iPhone 模拟器（iOS 17+），按 `Cmd + R` 即可运行。
-
-## 后续演进路线
-- **Phase 2**：周期记账、二级分类/多标签/票据图片、退款与报销管理、信用卡分期与本地通知、Face ID / PIN 应用锁。
-- **Phase 3**：多账本隔离、多币种实时切换、微信/支付宝 CSV 账单导入、WebDAV 云同步、WidgetKit 桌面与锁屏小组件。

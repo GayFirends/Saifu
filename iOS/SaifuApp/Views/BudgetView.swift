@@ -10,6 +10,7 @@ struct BudgetView: View {
 
     private var period: BudgetPeriod { appState.currentBudgetPeriod() }
     private var progressList: [BudgetProgress] { appState.budgetProgressList(for: period) }
+    private var remainingDays: Int? { BudgetCycleCalculator.remainingDaysInclusive(period: period) }
 
     var body: some View {
         List {
@@ -25,62 +26,93 @@ struct BudgetView: View {
                 HStack {
                     Text("当前周期")
                     Spacer()
-                    Text("\(formatShortDate(period.startDate)) ~ \(formatShortDate(period.endDateInclusive))")
+                    Text("\(formatShortDate(period.startDate)) – \(formatShortDate(period.endDateInclusive))")
+                        .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
+                }
+                if let days = remainingDays {
+                    HStack {
+                        Text("本周期剩余")
+                        Spacer()
+                        Text("\(days) 天")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
             Section("当前周期预算") {
                 if progressList.isEmpty {
-                    Text("暂未设置预算，点击右上角「+」添加月度总预算或分类预算。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    ContentUnavailableView {
+                        Label("暂未设置预算", systemImage: "chart.bar.doc.horizontal")
+                    } description: {
+                        Text("为月度总支出或常用分类设置上限，超支前及时提醒。")
+                    } actions: {
+                        Button("添加预算") {
+                            editingCategoryId = nil
+                            limitInput = ""
+                            showingEditor = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(.vertical, 12)
                 } else {
                     ForEach(progressList) { item in
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack {
+                            HStack(spacing: 6) {
                                 Text(item.category?.name ?? "月度总预算")
                                     .font(.headline)
                                 if item.isInherited {
                                     Text("沿用")
-                                        .font(.caption2)
+                                        .font(.caption2.weight(.medium))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
-                                        .background(Color(.secondarySystemFill))
+                                        .background(SaifuTheme.controlFill)
+                                        .foregroundStyle(.secondary)
                                         .clipShape(Capsule())
                                 }
                                 Spacer()
                                 Text(alertLabel(item.alertLevel))
                                     .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .background(alertColor(item.alertLevel).opacity(0.14))
                                     .foregroundStyle(alertColor(item.alertLevel))
+                                    .clipShape(Capsule())
                             }
 
                             ProgressView(value: min(item.usageRatio, 1.0))
                                 .tint(alertColor(item.alertLevel))
 
                             HStack {
-                                Text("已用 \(MoneyFormatter.formatCents(item.spentCents))")
+                                Text("已用 \(appState.formatBaseCents(item.spentCents))")
                                 Spacer()
-                                Text("限额 \(MoneyFormatter.formatCents(item.budget.limitCents))")
+                                Text("剩余 \(appState.formatBaseCents(item.remainingCents)) / 限额 \(appState.formatBaseCents(item.budget.limitCents))")
                             }
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            editingCategoryId = item.budget.categoryId
+                            limitInput = MoneyFormatter.formatEditableYuan(item.budget.limitCents)
+                            showingEditor = true
+                        }
                     }
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("预算管理")
+        .saifuGroupedListStyle()
+        .navigationTitle("预算")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     editingCategoryId = nil
                     limitInput = ""
                     showingEditor = true
                 } label: {
-                    Image(systemName: "plus")
+                    Label("设置预算", systemImage: "plus")
                 }
             }
         }
@@ -94,10 +126,11 @@ struct BudgetView: View {
                         }
                     }
                     TextField("预算上限（元，填 0 表示清除）", text: $limitInput)
-                        .keyboardType(.decimalPad)
+                        .saifuDecimalKeyboard()
                 }
+                .formStyle(.grouped)
                 .navigationTitle("设置预算")
-                .navigationBarTitleDisplayMode(.inline)
+                .saifuInlineNavigationTitle()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("取消") { showingEditor = false }
@@ -115,6 +148,7 @@ struct BudgetView: View {
                     }
                 }
             }
+            .saifuMacSheetFrame(width: 420, height: 260)
         }
     }
 
@@ -129,7 +163,7 @@ struct BudgetView: View {
     private func alertLabel(_ level: BudgetAlertLevel) -> String {
         switch level {
         case .normal: return "正常"
-        case .warning: return "已达 80%"
+        case .warning: return "达 80%"
         case .exceeded: return "已超支"
         }
     }

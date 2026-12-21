@@ -29,6 +29,7 @@ public final class SaifuDataStore {
            let raw = try? String(contentsOf: url, encoding: .utf8),
            let decoded = try? JsonBackupCodec.decode(raw) {
             self.snapshot = decoded
+            ensurePhase3Defaults(nowMs: nowMs)
         } else {
             self.snapshot = BackupSnapshot(
                 schemaVersion: BackupSnapshot.currentSchemaVersion,
@@ -130,15 +131,23 @@ public final class SaifuDataStore {
         persistIfNeeded()
     }
 
-    public func upsertBudget(yearMonth: String, categoryId: Int64?, limitCents: Int64) {
+    public func upsertBudget(
+        yearMonth: String,
+        categoryId: Int64?,
+        limitCents: Int64,
+        ledgerId: Int64 = Transaction.defaultLedgerId
+    ) {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if let idx = snapshot.budgets.firstIndex(where: { $0.yearMonth == yearMonth && $0.categoryId == categoryId }) {
+        if let idx = snapshot.budgets.firstIndex(where: {
+            $0.ledgerId == ledgerId && $0.yearMonth == yearMonth && $0.categoryId == categoryId
+        }) {
             snapshot.budgets[idx].limitCents = max(limitCents, 0)
             snapshot.budgets[idx].updatedAtEpochMs = nowMs
         } else {
             let nextId = (snapshot.budgets.map(\.id).max() ?? 0) + 1
             snapshot.budgets.append(Budget(
                 id: nextId,
+                ledgerId: ledgerId,
                 yearMonth: yearMonth,
                 categoryId: categoryId,
                 limitCents: max(limitCents, 0),
@@ -146,6 +155,562 @@ public final class SaifuDataStore {
             ))
         }
         persistIfNeeded()
+    }
+
+    // MARK: - Phase 2: Categories & Tags
+
+    @discardableResult
+    public func upsertCategory(_ category: Category) -> Category {
+        if let idx = snapshot.categories.firstIndex(where: { $0.id == category.id && category.id > 0 }) {
+            snapshot.categories[idx] = category
+            persistIfNeeded()
+            return category
+        } else {
+            let nextId = (snapshot.categories.map(\.id).max() ?? 300) + 1
+            var created = category
+            created.id = nextId
+            created.sortOrder = snapshot.categories.count + 1
+            snapshot.categories.append(created)
+            persistIfNeeded()
+            return created
+        }
+    }
+
+    public func archiveCategory(id: Int64) {
+        if let idx = snapshot.categories.firstIndex(where: { $0.id == id }) {
+            snapshot.categories[idx].isArchived = true
+            persistIfNeeded()
+        }
+    }
+
+    @discardableResult
+    public func upsertTag(_ tag: Tag) -> Tag {
+        if let idx = snapshot.tags.firstIndex(where: { $0.id == tag.id && tag.id > 0 }) {
+            snapshot.tags[idx] = tag
+            persistIfNeeded()
+            return tag
+        } else {
+            let nextId = (snapshot.tags.map(\.id).max() ?? 0) + 1
+            var created = tag
+            created.id = nextId
+            created.sortOrder = snapshot.tags.count + 1
+            snapshot.tags.append(created)
+            persistIfNeeded()
+            return created
+        }
+    }
+
+    public func archiveTag(id: Int64) {
+        if let idx = snapshot.tags.firstIndex(where: { $0.id == id }) {
+            snapshot.tags[idx].isArchived = true
+            persistIfNeeded()
+        }
+    }
+
+    // MARK: - Phase 2: Refund & Reimbursement
+
+    @discardableResult
+    public func recordRefund(
+        originalExpenseId: Int64,
+        amountCents: Int64,
+        accountId: Int64,
+        occurredAtEpochMs: Int64,
+        note: String = ""
+    ) throws -> Transaction {
+        guard let original = snapshot.transactions.first(where: { $0.id == originalExpenseId }) else {
+            throw SaifuStoreError.transactionNotFound(originalExpenseId)
+        }
+        if let err = BalanceDeltaCalculator.validateRefundOffset(
+            originalExpense: original,
+            existingOffsets: snapshot.transactions,
+            newOffsetAmountCents: amountCents
+        ) {
+            throw SaifuStoreError.validationFailed(err)
+        }
+        let refundTx = Transaction(
+            ledgerId: original.ledgerId,
+            type: .refund,
+            amountCents: amountCents,
+            currencyCode: original.currencyCode,
+            categoryId: original.categoryId,
+            accountId: accountId,
+            occurredAtEpochMs: occurredAtEpochMs,
+            note: note.isEmpty ? "退款（原账单 #\(original.id)）" : note,
+            tagIds: original.tagIds,
+            reimbursementStatus: .none,
+            relatedTransactionId: original.id
+        )
+        return try addTransaction(refundTx)
+    }
+
+    @discardableResult
+    public func reimburseExpenses(
+        expenseIds: [Int64],
+        receiveAccountId: Int64,
+        occurredAtEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        note: String = "报销入账"
+    ) throws -> Int {
+        var count = 0
+        for expenseId in expenseIds {
+            guard let idx = snapshot.transactions.firstIndex(where: { $0.id == expenseId }) else { continue }
+            let original = snapshot.transactions[idx]
+            guard original.type == .expense, original.reimbursementStatus == .pending else { continue }
+
+            let alreadyRefunded = snapshot.transactions
+                .filter { $0.type == .refund && $0.relatedTransactionId == original.id }
+                .reduce(Int64(0)) { $0 + $1.amountCents }
+            let remaining = max(original.amountCents - alreadyRefunded, 0)
+            if remaining > 0 {
+                let inflow = Transaction(
+                    ledgerId: original.ledgerId,
+                    type: .refund,
+                    amountCents: remaining,
+                    currencyCode: original.currencyCode,
+                    categoryId: original.categoryId,
+                    accountId: receiveAccountId,
+                    occurredAtEpochMs: occurredAtEpochMs,
+                    note: note.isEmpty ? "报销入账：\(original.note)" : note,
+                    tagIds: original.tagIds,
+                    reimbursementStatus: .reimbursed,
+                    relatedTransactionId: original.id
+                )
+                try addTransaction(inflow)
+            }
+            snapshot.transactions[idx].reimbursementStatus = .reimbursed
+            snapshot.transactions[idx].reimbursedAtEpochMs = occurredAtEpochMs
+            snapshot.transactions[idx].reimbursedAccountId = receiveAccountId
+            snapshot.transactions[idx].updatedAtEpochMs = occurredAtEpochMs
+            count += 1
+        }
+        persistIfNeeded()
+        return count
+    }
+
+    // MARK: - Phase 2: Recurring Rules
+
+    @discardableResult
+    public func upsertRecurringRule(_ rule: RecurringRule) throws -> RecurringRule {
+        if let err = RecurringScheduleCalculator.validateRule(rule) {
+            throw SaifuStoreError.validationFailed(err)
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if let idx = snapshot.recurringRules.firstIndex(where: { $0.id == rule.id && rule.id > 0 }) {
+            var updated = rule
+            updated.updatedAtEpochMs = nowMs
+            snapshot.recurringRules[idx] = updated
+            persistIfNeeded()
+            return updated
+        } else {
+            let nextId = (snapshot.recurringRules.map(\.id).max() ?? 0) + 1
+            var created = rule
+            created.id = nextId
+            created.createdAtEpochMs = nowMs
+            created.updatedAtEpochMs = nowMs
+            snapshot.recurringRules.append(created)
+            persistIfNeeded()
+            return created
+        }
+    }
+
+    public func deleteRecurringRule(id: Int64) {
+        snapshot.recurringRules.removeAll { $0.id == id }
+        persistIfNeeded()
+    }
+
+    @discardableResult
+    public func executeRecurringRuleNow(ruleId: Int64, date: CalendarDate = .today()) throws -> Transaction {
+        guard let idx = snapshot.recurringRules.firstIndex(where: { $0.id == ruleId }) else {
+            throw SaifuStoreError.validationFailed("未找到周期规则")
+        }
+        let rule = snapshot.recurringRules[idx]
+        let accountCurrency = snapshot.accounts.first(where: { $0.id == rule.accountId })?.currencyCode ?? CurrencyConverter.defaultCurrency
+        let tx = Transaction(
+            ledgerId: rule.ledgerId,
+            type: rule.type,
+            amountCents: rule.amountCents,
+            currencyCode: accountCurrency,
+            categoryId: rule.categoryId,
+            accountId: rule.accountId,
+            toAccountId: rule.toAccountId,
+            occurredAtEpochMs: Int64(date.toDate().timeIntervalSince1970 * 1000),
+            note: rule.note.isEmpty ? rule.name : rule.note,
+            tagIds: rule.tagIds,
+            recurringRuleId: rule.id
+        )
+        let created = try addTransaction(tx)
+        snapshot.recurringRules[idx].lastRunDateIso = date.isoString
+        if let next = RecurringScheduleCalculator.nextOccurrenceAfter(rule: rule, currentDate: date) {
+            snapshot.recurringRules[idx].nextRunDateIso = next.isoString
+        } else {
+            snapshot.recurringRules[idx].isEnabled = false
+        }
+        persistIfNeeded()
+        return created
+    }
+
+    @discardableResult
+    public func processDueRecurringRules(today: CalendarDate = .today()) -> Int {
+        var postedCount = 0
+        for idx in snapshot.recurringRules.indices {
+            let rule = snapshot.recurringRules[idx]
+            guard rule.isEnabled else { continue }
+            let batch = RecurringScheduleCalculator.computeDueBatch(rule: rule, today: today)
+            guard !batch.dueDates.isEmpty || batch.shouldDisable else { continue }
+
+            let accountCurrency = snapshot.accounts.first(where: { $0.id == rule.accountId })?.currencyCode ?? CurrencyConverter.defaultCurrency
+            for dueDate in batch.dueDates {
+                let tx = Transaction(
+                    ledgerId: rule.ledgerId,
+                    type: rule.type,
+                    amountCents: rule.amountCents,
+                    currencyCode: accountCurrency,
+                    categoryId: rule.categoryId,
+                    accountId: rule.accountId,
+                    toAccountId: rule.toAccountId,
+                    occurredAtEpochMs: Int64(dueDate.toDate().timeIntervalSince1970 * 1000),
+                    note: rule.note.isEmpty ? rule.name : rule.note,
+                    tagIds: rule.tagIds,
+                    recurringRuleId: rule.id
+                )
+                if (try? addTransaction(tx)) != nil {
+                    postedCount += 1
+                    snapshot.recurringRules[idx].lastRunDateIso = dueDate.isoString
+                }
+            }
+            if let next = batch.nextRunDateAfterBatch {
+                snapshot.recurringRules[idx].nextRunDateIso = next.isoString
+            }
+            if batch.shouldDisable {
+                snapshot.recurringRules[idx].isEnabled = false
+            }
+        }
+        if postedCount > 0 {
+            persistIfNeeded()
+        }
+        return postedCount
+    }
+
+    // MARK: - Phase 2: Installment Plans
+
+    @discardableResult
+    public func upsertInstallmentPlan(_ plan: InstallmentPlan) throws -> InstallmentPlan {
+        if let err = InstallmentCalculator.validatePlan(plan) {
+            throw SaifuStoreError.validationFailed(err)
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if let idx = snapshot.installmentPlans.firstIndex(where: { $0.id == plan.id && plan.id > 0 }) {
+            var updated = plan
+            updated.updatedAtEpochMs = nowMs
+            snapshot.installmentPlans[idx] = updated
+            persistIfNeeded()
+            return updated
+        } else {
+            let nextId = (snapshot.installmentPlans.map(\.id).max() ?? 0) + 1
+            var created = plan
+            created.id = nextId
+            created.createdAtEpochMs = nowMs
+            created.updatedAtEpochMs = nowMs
+            snapshot.installmentPlans.append(created)
+            persistIfNeeded()
+            return created
+        }
+    }
+
+    @discardableResult
+    public func postNextInstallmentPeriod(planId: Int64, date: CalendarDate = .today()) throws -> Transaction {
+        guard let idx = snapshot.installmentPlans.firstIndex(where: { $0.id == planId }) else {
+            throw SaifuStoreError.validationFailed("未找到分期计划")
+        }
+        let plan = snapshot.installmentPlans[idx]
+        guard let periodNum = InstallmentCalculator.nextPeriodNumber(plan: plan) else {
+            throw SaifuStoreError.validationFailed("该分期计划已全部入账或未处于进行中")
+        }
+        let amount = InstallmentCalculator.periodTotalCents(plan: plan, periodNumber: periodNum)
+        let accountCurrency = snapshot.accounts.first(where: { $0.id == plan.accountId })?.currencyCode ?? CurrencyConverter.defaultCurrency
+        let tx = Transaction(
+            ledgerId: plan.ledgerId,
+            type: .expense,
+            amountCents: amount,
+            currencyCode: accountCurrency,
+            categoryId: plan.categoryId,
+            accountId: plan.accountId,
+            occurredAtEpochMs: Int64(date.toDate().timeIntervalSince1970 * 1000),
+            note: "\(plan.name)（第 \(periodNum)/\(plan.totalPeriods) 期）",
+            installmentPlanId: plan.id
+        )
+        let created = try addTransaction(tx)
+        snapshot.installmentPlans[idx].completedPeriods = periodNum
+        if periodNum >= plan.totalPeriods {
+            snapshot.installmentPlans[idx].status = .completed
+        } else {
+            snapshot.installmentPlans[idx].nextDueDateIso =
+                InstallmentCalculator.dueDateForPeriod(startDateIso: plan.startDateIso, periodNumber: periodNum + 1).isoString
+        }
+        persistIfNeeded()
+        return created
+    }
+
+    @discardableResult
+    public func settleInstallmentEarly(planId: Int64, date: CalendarDate = .today()) throws -> Transaction {
+        guard let idx = snapshot.installmentPlans.firstIndex(where: { $0.id == planId }) else {
+            throw SaifuStoreError.validationFailed("未找到分期计划")
+        }
+        let plan = snapshot.installmentPlans[idx]
+        let remainingPrincipal = InstallmentCalculator.remainingPrincipalCents(plan: plan)
+        guard remainingPrincipal > 0 else {
+            throw SaifuStoreError.validationFailed("无剩余本金可提前结清")
+        }
+        let accountCurrency = snapshot.accounts.first(where: { $0.id == plan.accountId })?.currencyCode ?? CurrencyConverter.defaultCurrency
+        let tx = Transaction(
+            ledgerId: plan.ledgerId,
+            type: .expense,
+            amountCents: remainingPrincipal,
+            currencyCode: accountCurrency,
+            categoryId: plan.categoryId,
+            accountId: plan.accountId,
+            occurredAtEpochMs: Int64(date.toDate().timeIntervalSince1970 * 1000),
+            note: "\(plan.name)（提前结清剩余本金）",
+            installmentPlanId: plan.id
+        )
+        let created = try addTransaction(tx)
+        snapshot.installmentPlans[idx].completedPeriods = plan.totalPeriods
+        snapshot.installmentPlans[idx].status = .completed
+        persistIfNeeded()
+        return created
+    }
+
+    public func cancelInstallmentPlan(planId: Int64) {
+        if let idx = snapshot.installmentPlans.firstIndex(where: { $0.id == planId }) {
+            snapshot.installmentPlans[idx].status = .cancelled
+            persistIfNeeded()
+        }
+    }
+
+    public func deleteInstallmentPlan(planId: Int64) {
+        snapshot.installmentPlans.removeAll { $0.id == planId }
+        persistIfNeeded()
+    }
+
+    @discardableResult
+    public func processDueInstallments(today: CalendarDate = .today()) -> Int {
+        var postedCount = 0
+        for idx in snapshot.installmentPlans.indices {
+            while true {
+                let plan = snapshot.installmentPlans[idx]
+                guard plan.status == .active, plan.autoPost,
+                      let dueDate = CalendarDate(isoString: plan.nextDueDateIso),
+                      dueDate <= today,
+                      InstallmentCalculator.nextPeriodNumber(plan: plan) != nil else {
+                    break
+                }
+                if (try? postNextInstallmentPeriod(planId: plan.id, date: dueDate)) != nil {
+                    postedCount += 1
+                } else {
+                    break
+                }
+            }
+        }
+        return postedCount
+    }
+
+    // MARK: - Phase 3: Multi-Ledger (F15)
+
+    @discardableResult
+    public func upsertLedger(_ ledger: Ledger) throws -> Ledger {
+        let trimmedName = ledger.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw SaifuStoreError.validationFailed("账本名称不能为空")
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var sanitized = ledger
+        sanitized.name = trimmedName
+        sanitized.baseCurrencyCode = sanitized.baseCurrencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if sanitized.baseCurrencyCode.isEmpty {
+            sanitized.baseCurrencyCode = CurrencyConverter.defaultCurrency
+        }
+
+        if sanitized.isDefault {
+            for i in snapshot.ledgers.indices {
+                snapshot.ledgers[i].isDefault = false
+            }
+            sanitized.isArchived = false
+        }
+
+        let result: Ledger
+        if let idx = snapshot.ledgers.firstIndex(where: { $0.id == sanitized.id && sanitized.id > 0 }) {
+            sanitized.createdAtEpochMs = snapshot.ledgers[idx].createdAtEpochMs
+            snapshot.ledgers[idx] = sanitized
+            result = sanitized
+        } else {
+            let nextId = (snapshot.ledgers.map(\.id).max() ?? 0) + 1
+            sanitized.id = nextId
+            sanitized.sortOrder = snapshot.ledgers.count + 1
+            sanitized.createdAtEpochMs = nowMs
+            snapshot.ledgers.append(sanitized)
+            result = sanitized
+        }
+
+        ensurePhase3Defaults(nowMs: nowMs)
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+        return result
+    }
+
+    public func archiveLedger(id: Int64) throws {
+        guard let idx = snapshot.ledgers.firstIndex(where: { $0.id == id }) else {
+            throw SaifuStoreError.validationFailed("未找到账本 #\(id)")
+        }
+        let activeOthers = snapshot.ledgers.filter { !$0.isArchived && $0.id != id }
+        guard !activeOthers.isEmpty else {
+            throw SaifuStoreError.validationFailed("至少需要保留一个启用中的账本")
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let wasDefault = snapshot.ledgers[idx].isDefault
+        snapshot.ledgers[idx].isArchived = true
+        snapshot.ledgers[idx].isDefault = false
+        if wasDefault, let nextIdx = snapshot.ledgers.firstIndex(where: { !$0.isArchived }) {
+            snapshot.ledgers[nextIdx].isDefault = true
+        }
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+    }
+
+    public func unarchiveLedger(id: Int64) {
+        guard let idx = snapshot.ledgers.firstIndex(where: { $0.id == id }) else { return }
+        snapshot.ledgers[idx].isArchived = false
+        snapshot.exportedAtEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
+        persistIfNeeded()
+    }
+
+    public func setDefaultLedger(id: Int64) {
+        guard snapshot.ledgers.contains(where: { $0.id == id }) else { return }
+        for i in snapshot.ledgers.indices {
+            let isTarget = snapshot.ledgers[i].id == id
+            snapshot.ledgers[i].isDefault = isTarget
+            if isTarget {
+                snapshot.ledgers[i].isArchived = false
+            }
+        }
+        snapshot.exportedAtEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
+        persistIfNeeded()
+    }
+
+    // MARK: - Phase 3: Multi-Currency Rates (F16)
+
+    @discardableResult
+    public func upsertCurrencyRate(_ rate: CurrencyRate) throws -> CurrencyRate {
+        let code = rate.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard code.count >= 2 && code.count <= 6 else {
+            throw SaifuStoreError.validationFailed("币种代码需为 2-6 位字母（如 USD、EUR）")
+        }
+        let displayName = rate.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !displayName.isEmpty else {
+            throw SaifuStoreError.validationFailed("币种名称不能为空")
+        }
+        let symbol = rate.symbol.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !symbol.isEmpty else {
+            throw SaifuStoreError.validationFailed("币种符号不能为空")
+        }
+        let effectiveRate = code == CurrencyConverter.defaultCurrency ? 1.0 : rate.rateToCny
+        guard effectiveRate > 0 else {
+            throw SaifuStoreError.validationFailed("兑人民币汇率必须大于 0")
+        }
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let normalized = CurrencyRate(
+            currencyCode: code,
+            displayName: displayName,
+            symbol: symbol,
+            rateToCny: effectiveRate,
+            updatedAtEpochMs: nowMs
+        )
+        if let idx = snapshot.currencyRates.firstIndex(where: { $0.currencyCode.uppercased() == code }) {
+            snapshot.currencyRates[idx] = normalized
+        } else {
+            snapshot.currencyRates.append(normalized)
+        }
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+        return normalized
+    }
+
+    public func deleteCurrencyRate(code: String) throws {
+        let upper = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if upper == CurrencyConverter.defaultCurrency {
+            throw SaifuStoreError.validationFailed("基准货币 CNY 不可删除")
+        }
+        snapshot.currencyRates.removeAll { $0.currencyCode.uppercased() == upper }
+        snapshot.exportedAtEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
+        persistIfNeeded()
+    }
+
+    public func resetDefaultCurrencyRates() {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        snapshot.currencyRates = CurrencyConverter.defaultCurrencies(nowEpochMs: nowMs)
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+    }
+
+    // MARK: - Phase 3: Batch Bill Import (F17)
+
+    @discardableResult
+    public func importBillItems(
+        _ items: [ImportedBillItem],
+        accountId: Int64,
+        ledgerId: Int64 = Transaction.defaultLedgerId,
+        categoryOverrides: [String: Int64] = [:]
+    ) throws -> Int {
+        guard let account = snapshot.accounts.first(where: { $0.id == accountId }) else {
+            throw SaifuStoreError.accountNotFound(accountId)
+        }
+        guard !items.isEmpty else { return 0 }
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let fallbackExpenseCatId = snapshot.categories
+            .first(where: { $0.type == .expense && !$0.isArchived && $0.parentId == nil })?.id ?? 1
+        let fallbackIncomeCatId = snapshot.categories
+            .first(where: { $0.type == .income && !$0.isArchived && $0.parentId == nil })?.id ?? 101
+
+        var nextId = (snapshot.transactions.map(\.id).max() ?? 0) + 1
+        var staged: [Transaction] = []
+        var totalDeltas: [Int64: Int64] = [:]
+
+        for item in items {
+            guard item.type == .expense || item.type == .income else { continue }
+            let resolvedCatId = categoryOverrides[item.externalId]
+                ?? item.suggestedCategoryId
+                ?? (item.type == .expense ? fallbackExpenseCatId : fallbackIncomeCatId)
+
+            let tx = Transaction(
+                id: nextId,
+                ledgerId: ledgerId,
+                type: item.type,
+                amountCents: item.amountCents,
+                currencyCode: account.currencyCode,
+                categoryId: resolvedCatId,
+                accountId: accountId,
+                occurredAtEpochMs: item.occurredAtEpochMs,
+                note: item.note,
+                createdAtEpochMs: nowMs,
+                updatedAtEpochMs: nowMs,
+                externalId: item.externalId
+            )
+            if let err = BalanceDeltaCalculator.validateTransaction(tx) {
+                throw SaifuStoreError.validationFailed(err)
+            }
+            for (accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx) {
+                totalDeltas[accId, default: 0] += delta
+            }
+            staged.append(tx)
+            nextId += 1
+        }
+
+        guard !staged.isEmpty else { return 0 }
+        applyAccountDeltas(totalDeltas, nowMs: nowMs)
+        snapshot.transactions.append(contentsOf: staged)
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+        return staged.count
     }
 
     // MARK: - Backup & Demo Data
@@ -160,6 +725,7 @@ public final class SaifuDataStore {
     public func restoreFromJson(_ rawJson: String) throws {
         let decoded = try JsonBackupCodec.decode(rawJson)
         self.snapshot = decoded
+        ensurePhase3Defaults(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         persistIfNeeded()
     }
 
@@ -178,6 +744,36 @@ public final class SaifuDataStore {
     }
 
     // MARK: - Helpers
+
+    private func ensurePhase3Defaults(nowMs: Int64) {
+        if snapshot.ledgers.isEmpty {
+            snapshot.ledgers = DefaultSeedData.defaultLedgers(nowEpochMs: nowMs)
+        }
+        if !snapshot.ledgers.contains(where: { !$0.isArchived }) {
+            snapshot.ledgers[0].isArchived = false
+        }
+        if !snapshot.ledgers.contains(where: { $0.isDefault && !$0.isArchived }) {
+            if let firstActiveIdx = snapshot.ledgers.firstIndex(where: { !$0.isArchived }) {
+                for i in snapshot.ledgers.indices {
+                    snapshot.ledgers[i].isDefault = (i == firstActiveIdx)
+                }
+            }
+        }
+        if snapshot.currencyRates.isEmpty {
+            snapshot.currencyRates = CurrencyConverter.defaultCurrencies(nowEpochMs: nowMs)
+        } else if !snapshot.currencyRates.contains(where: { $0.currencyCode.uppercased() == CurrencyConverter.defaultCurrency }) {
+            snapshot.currencyRates.insert(
+                CurrencyRate(
+                    currencyCode: CurrencyConverter.defaultCurrency,
+                    displayName: "人民币",
+                    symbol: "¥",
+                    rateToCny: 1.0,
+                    updatedAtEpochMs: nowMs
+                ),
+                at: 0
+            )
+        }
+    }
 
     private func applyAccountDeltas(_ deltas: [Int64: Int64], nowMs: Int64) {
         for (accountId, delta) in deltas {

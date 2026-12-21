@@ -27,6 +27,28 @@ public enum BalanceDeltaCalculator {
         }
     }
 
+    public static func validateRefundOffset(
+        originalExpense: Transaction,
+        existingOffsets: [Transaction],
+        newOffsetAmountCents: Int64,
+        excludeOffsetId: Int64? = nil
+    ) -> String? {
+        if originalExpense.type != .expense {
+            return "仅支持对支出账单进行退款或报销关联"
+        }
+        if newOffsetAmountCents <= 0 {
+            return "金额必须大于 0"
+        }
+        let alreadyOffset = existingOffsets
+            .filter { $0.id != excludeOffsetId && $0.type == .refund && $0.relatedTransactionId == originalExpense.id }
+            .reduce(Int64(0)) { $0 + $1.amountCents }
+        let remaining = originalExpense.amountCents - alreadyOffset
+        if newOffsetAmountCents > remaining {
+            return "累计退款/报销金额不能超过原支出（剩余可退/可报销 \(MoneyFormatter.formatCents(max(remaining, 0)))）"
+        }
+        return nil
+    }
+
     public static func deltasForInsert(_ tx: Transaction) -> [Int64: Int64] {
         switch tx.type {
         case .expense:

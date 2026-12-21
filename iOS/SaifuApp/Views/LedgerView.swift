@@ -3,9 +3,13 @@ import SaifuCore
 
 struct LedgerView: View {
     @Environment(SaifuAppState.self) private var appState
-    @State private var editingTransaction: Transaction?
+    var embeddedInSplitView: Bool = false
+
+    @State private var editingTransaction: SaifuCore.Transaction?
+    @State private var refundingDetail: TransactionDetail?
     @State private var showingCalendar = false
     @State private var showingSearch = false
+    @State private var showingLedgerManager = false
 
     private var summary: LedgerSummary {
         appState.monthlySummary(for: appState.selectedYearMonth)
@@ -15,41 +19,95 @@ struct LedgerView: View {
         appState.dayGroups(for: appState.selectedYearMonth)
     }
 
+    private var totalBudgetProgress: BudgetProgress? {
+        let period = appState.currentBudgetPeriod()
+        guard period.periodKey == appState.selectedYearMonth.isoString else { return nil }
+        return appState.budgetProgressList(for: period).first(where: { $0.budget.categoryId == nil })
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                // Monthly Summary Header Card
+                // Monthly Cashflow Overview
                 Section {
-                    VStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             Button {
                                 appState.selectedYearMonth = appState.selectedYearMonth.addingMonths(-1)
                             } label: {
                                 Image(systemName: "chevron.left")
-                                    .padding(6)
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(width: 28, height: 28)
+                                    .background(SaifuTheme.subtleFill)
+                                    .clipShape(Circle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("上个月")
 
                             Spacer()
+
                             Text(appState.selectedYearMonth.displayTitle)
                                 .font(.headline)
+
                             Spacer()
 
                             Button {
                                 appState.selectedYearMonth = appState.selectedYearMonth.addingMonths(1)
                             } label: {
                                 Image(systemName: "chevron.right")
-                                    .padding(6)
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(width: 28, height: 28)
+                                    .background(SaifuTheme.subtleFill)
+                                    .clipShape(Circle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("下个月")
                         }
 
-                        HStack(spacing: 12) {
-                            summaryColumn(title: "本月支出", cents: summary.totalExpenseCents, color: SaifuTheme.expenseColor)
-                            Divider().frame(height: 32)
-                            summaryColumn(title: "本月收入", cents: summary.totalIncomeCents, color: SaifuTheme.incomeColor)
-                            Divider().frame(height: 32)
-                            summaryColumn(title: "本月结余", cents: summary.balanceCents, color: .primary)
+                        Divider()
+
+                        HStack(alignment: .top, spacing: 12) {
+                            metricColumn(
+                                title: "净支出",
+                                cents: summary.totalExpenseCents,
+                                color: SaifuTheme.expenseColor,
+                                alignment: .leading
+                            )
+                            metricColumn(
+                                title: "收入",
+                                cents: summary.totalIncomeCents,
+                                color: SaifuTheme.incomeColor,
+                                alignment: .center
+                            )
+                            metricColumn(
+                                title: "结余",
+                                cents: summary.balanceCents,
+                                color: .primary,
+                                alignment: .trailing
+                            )
+                        }
+
+                        if summary.totalRefundOffsetCents > 0 {
+                            Text("含退款/报销冲减 \(appState.formatBaseCents(summary.totalRefundOffsetCents))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        if let budget = totalBudgetProgress {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Divider()
+                                HStack {
+                                    Text("本月预算")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text("剩余 \(appState.formatBaseCents(budget.remainingCents))")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(budget.alertLevel == .exceeded ? SaifuTheme.expenseColor : .secondary)
+                                }
+                                ProgressView(value: min(budget.usageRatio, 1.0))
+                                    .tint(budget.alertLevel == .exceeded ? SaifuTheme.expenseColor : (budget.alertLevel == .warning ? SaifuTheme.warningColor : SaifuTheme.brandPrimary))
+                            }
                         }
                     }
                     .padding(.vertical, 6)
@@ -57,19 +115,26 @@ struct LedgerView: View {
 
                 if groups.isEmpty {
                     Section {
-                        VStack(spacing: 12) {
-                            Image(systemName: "tray")
-                                .font(.largeTitle)
-                                .foregroundStyle(.secondary)
-                            Text("本月暂无账单")
-                                .font(.headline)
-                            Text("点击底部「+」按钮 3 秒快记一笔，或在「我的」中加载演示数据。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
+                        ContentUnavailableView {
+                            Label("本月暂无账单", systemImage: "tray")
+                        } description: {
+                            Text("点击右上角「+」开始记录，或加载演示数据快速预览。")
+                        } actions: {
+                            HStack(spacing: 12) {
+                                Button("记一笔") {
+                                    appState.presentQuickAdd()
+                                }
+                                .buttonStyle(.borderedProminent)
+
+                                if appState.transactions.isEmpty {
+                                    Button("加载演示数据") {
+                                        appState.loadDemoData()
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 32)
+                        .padding(.vertical, 16)
                     }
                 } else {
                     ForEach(groups) { group in
@@ -80,44 +145,109 @@ struct LedgerView: View {
                                     .onTapGesture {
                                         editingTransaction = detail.transaction
                                     }
-                            }
-                            .onDelete { offsets in
-                                for idx in offsets {
-                                    appState.deleteTransaction(id: group.items[idx].transaction.id)
-                                }
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        Button(role: .destructive) {
+                                            appState.deleteTransaction(id: detail.transaction.id)
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
+                                        Button {
+                                            editingTransaction = detail.transaction
+                                        } label: {
+                                            Label("编辑", systemImage: "pencil")
+                                        }
+                                        .tint(SaifuTheme.brandPrimary)
+                                    }
+                                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                        if detail.transaction.type == .expense && detail.netExpenseCents > 0 {
+                                            Button {
+                                                refundingDetail = detail
+                                            } label: {
+                                                Label("退款", systemImage: "arrow.uturn.backward")
+                                            }
+                                            .tint(.orange)
+                                        }
+                                    }
+                                    .contextMenu {
+                                        Button {
+                                            editingTransaction = detail.transaction
+                                        } label: {
+                                            Label("编辑账单", systemImage: "pencil")
+                                        }
+                                        if detail.transaction.type == .expense && detail.netExpenseCents > 0 {
+                                            Button {
+                                                refundingDetail = detail
+                                            } label: {
+                                                Label("发起退款", systemImage: "arrow.uturn.backward")
+                                            }
+                                        }
+                                        Button(role: .destructive) {
+                                            appState.deleteTransaction(id: detail.transaction.id)
+                                        } label: {
+                                            Label("删除账单", systemImage: "trash")
+                                        }
+                                    }
                             }
                         } header: {
                             HStack {
                                 Text(dayHeaderText(group.date))
                                     .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
                                 Spacer()
-                                if group.totalExpenseCents > 0 {
-                                    Text("支 \(MoneyFormatter.formatPlainYuan(group.totalExpenseCents))")
-                                        .font(.caption)
-                                }
-                                if group.totalIncomeCents > 0 {
-                                    Text("收 \(MoneyFormatter.formatPlainYuan(group.totalIncomeCents))")
-                                        .font(.caption)
+                                HStack(spacing: 10) {
+                                    if group.totalExpenseCents > 0 {
+                                        Text("支 \(appState.formatBaseCents(group.totalExpenseCents))")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if group.totalIncomeCents > 0 {
+                                        Text("收 \(appState.formatBaseCents(group.totalIncomeCents))")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("财簿")
+            .saifuGroupedListStyle()
+            .navigationTitle(appState.activeLedger.name)
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { showingCalendar = true } label: {
-                        Image(systemName: "calendar")
+                if !embeddedInSplitView {
+                    #if os(iOS)
+                    ToolbarItem(placement: .topBarLeading) {
+                        ledgerSwitcherMenu
+                    }
+                    #else
+                    ToolbarItem(placement: .navigation) {
+                        ledgerSwitcherMenu
+                    }
+                    #endif
+                }
+                ToolbarItemGroup(placement: .automatic) {
+                    if !embeddedInSplitView {
+                        Button { showingCalendar = true } label: {
+                            Label("日历", systemImage: "calendar")
+                        }
                     }
                     Button { showingSearch = true } label: {
-                        Image(systemName: "magnifyingglass")
+                        Label("搜索", systemImage: "magnifyingglass")
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        appState.presentQuickAdd()
+                    } label: {
+                        Label("记一笔", systemImage: "plus")
                     }
                 }
             }
             .sheet(item: $editingTransaction) { tx in
                 AddTransactionView(editingTransaction: tx)
+            }
+            .sheet(item: $refundingDetail) { detail in
+                RefundSheetView(detail: detail)
             }
             .sheet(isPresented: $showingCalendar) {
                 CalendarView()
@@ -125,21 +255,70 @@ struct LedgerView: View {
             .sheet(isPresented: $showingSearch) {
                 SearchView()
             }
+            .sheet(isPresented: $showingLedgerManager) {
+                NavigationStack {
+                    LedgerManagementView()
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { showingLedgerManager = false }
+                            }
+                        }
+                }
+                .environment(appState)
+                .saifuMacSheetFrame(width: 480, height: 560)
+            }
         }
     }
 
-    private func summaryColumn(title: String, cents: Int64, color: Color) -> some View {
-        VStack(spacing: 4) {
+    private var ledgerSwitcherMenu: some View {
+        Menu {
+            ForEach(appState.ledgers) { ledger in
+                Button {
+                    appState.switchLedger(id: ledger.id)
+                } label: {
+                    if ledger.id == appState.activeLedger.id {
+                        Label("\(ledger.name) (\(ledger.baseCurrencyCode))", systemImage: "checkmark")
+                    } else {
+                        Label("\(ledger.name) (\(ledger.baseCurrencyCode))", systemImage: SaifuTheme.sfSymbol(for: ledger.iconKey))
+                    }
+                }
+            }
+            Divider()
+            Button {
+                showingLedgerManager = true
+            } label: {
+                Label("管理多账本…", systemImage: "books.vertical")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: SaifuTheme.sfSymbol(for: appState.activeLedger.iconKey))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(hex: appState.activeLedger.colorHex))
+                Text(appState.baseCurrencyCode)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(SaifuTheme.controlFill, in: Capsule())
+        }
+    }
+
+    private func metricColumn(title: String, cents: Int64, color: Color, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 4) {
             Text(title)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text(MoneyFormatter.formatCents(cents))
-                .font(.subheadline.weight(.semibold).monospacedDigit())
+            Text(appState.formatBaseCents(cents))
+                .font(.headline.monospacedDigit())
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
     }
 
     private func dayHeaderText(_ date: Date) -> String {
@@ -151,32 +330,44 @@ struct LedgerView: View {
 }
 
 struct TransactionRowView: View {
+    @Environment(SaifuAppState.self) private var appState
     let detail: TransactionDetail
 
     private var iconKey: String {
-        if detail.transaction.type == .transfer { return "wallet" }
-        return detail.category?.iconKey ?? "other"
+        if detail.transaction.type == .transfer { return "arrow.left.arrow.right" }
+        if detail.transaction.type == .refund { return "arrow.uturn.backward" }
+        return SaifuTheme.sfSymbol(for: detail.category?.iconKey ?? "other")
     }
 
     private var iconColor: Color {
         if detail.transaction.type == .transfer { return SaifuTheme.transferColor }
+        if detail.transaction.type == .refund { return SaifuTheme.incomeColor }
         return Color(hex: detail.category?.colorHex ?? "#64748B")
     }
 
+    private var txCurrency: String {
+        detail.transaction.currencyCode.uppercased()
+    }
+
+    private var isForeignCurrency: Bool {
+        txCurrency != appState.baseCurrencyCode.uppercased()
+    }
+
     private var amountText: String {
+        let formatted = appState.formatCents(detail.transaction.amountCents, currencyCode: txCurrency)
         switch detail.transaction.type {
         case .expense:
-            return "-" + MoneyFormatter.formatCents(detail.transaction.amountCents)
+            return "-" + formatted
         case .income, .refund:
-            return "+" + MoneyFormatter.formatCents(detail.transaction.amountCents)
+            return "+" + formatted
         case .transfer:
-            return MoneyFormatter.formatCents(detail.transaction.amountCents)
+            return formatted
         }
     }
 
     private var amountColor: Color {
         switch detail.transaction.type {
-        case .expense: return SaifuTheme.expenseColor
+        case .expense: return .primary
         case .income, .refund: return SaifuTheme.incomeColor
         case .transfer: return SaifuTheme.transferColor
         }
@@ -184,17 +375,38 @@ struct TransactionRowView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: SaifuTheme.sfSymbol(for: iconKey))
-                .font(.callout)
-                .foregroundStyle(.white)
+            Image(systemName: iconKey)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(iconColor)
                 .frame(width: 36, height: 36)
-                .background(iconColor)
-                .clipShape(Circle())
+                .background(iconColor.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(detail.categoryDisplayName)
-                    .font(.body.weight(.medium))
                 HStack(spacing: 6) {
+                    Text(detail.categoryDisplayName)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+
+                    if detail.transaction.type == .refund {
+                        rowBadge(
+                            detail.transaction.isReimbursementInflow ? "报销入账" : "退款",
+                            color: SaifuTheme.incomeColor
+                        )
+                    } else if detail.transaction.reimbursementStatus == .pending {
+                        rowBadge("待报销", color: SaifuTheme.warningColor)
+                    } else if detail.transaction.reimbursementStatus == .reimbursed {
+                        rowBadge("已报销", color: SaifuTheme.incomeColor)
+                    }
+
+                    if !detail.transaction.attachmentPaths.isEmpty {
+                        Image(systemName: "paperclip")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 4) {
                     if let acc = detail.account {
                         if detail.transaction.type == .transfer, let toAcc = detail.toAccount {
                             Text("\(acc.name) → \(toAcc.name)")
@@ -209,14 +421,49 @@ struct TransactionRowView: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+                if !detail.tags.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(detail.tags.prefix(3)) { tag in
+                            Text("#\(tag.name)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Color(hex: tag.colorHex))
+                        }
+                    }
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            Text(amountText)
-                .font(.body.weight(.semibold).monospacedDigit())
-                .foregroundStyle(amountColor)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(amountText)
+                    .font(.body.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(amountColor)
+
+                if isForeignCurrency {
+                    let converted = appState.convertToBaseCents(detail.transaction.amountCents, fromCurrency: txCurrency)
+                    Text("≈ \(appState.formatBaseCents(converted))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                if detail.refundedCents > 0 {
+                    Text("已退 \(appState.formatCents(detail.refundedCents, currencyCode: txCurrency))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(SaifuTheme.incomeColor)
+                }
+            }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
+    }
+
+    private func rowBadge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(color.opacity(0.14))
+            .clipShape(Capsule())
     }
 }

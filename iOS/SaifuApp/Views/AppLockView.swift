@@ -1,0 +1,367 @@
+import SwiftUI
+import SaifuCore
+
+struct AppLockOverlayView: View {
+    @Environment(SaifuAppState.self) private var appState
+    @State private var pinInput: String = ""
+
+    private var lock: AppLockController { appState.appLock }
+
+    var body: some View {
+        ZStack {
+            SaifuTheme.windowBackground
+                .ignoresSafeArea()
+
+            VStack(spacing: 24) {
+                Spacer()
+
+                VStack(spacing: 10) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 44))
+                        .foregroundStyle(SaifuTheme.brandPrimary)
+                    Text("财簿已锁定")
+                        .font(.title2.weight(.bold))
+                    Text("请输入 4–6 位 PIN 码或使用\(lock.biometricLabel)解锁")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
+                // PIN Indicator Dots
+                HStack(spacing: 14) {
+                    ForEach(0..<6, id: \.self) { idx in
+                        Circle()
+                            .fill(idx < pinInput.count ? SaifuTheme.brandPrimary : SaifuTheme.controlFill)
+                            .frame(width: 14, height: 14)
+                    }
+                }
+                .padding(.vertical, 4)
+
+                if let err = lock.lockErrorMessage {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(SaifuTheme.expenseColor)
+                } else {
+                    Text(" ")
+                        .font(.caption)
+                }
+
+                #if os(macOS)
+                VStack(spacing: 12) {
+                    SecureField("输入 4–6 位 PIN 码", text: $pinInput)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 220)
+                        .onSubmit { submitPin() }
+
+                    HStack(spacing: 12) {
+                        Button("解锁") { submitPin() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(pinInput.count < 4)
+
+                        if lock.biometricEnabled && lock.isBiometricAvailable {
+                            Button {
+                                lock.unlockWithBiometrics()
+                            } label: {
+                                Label(lock.biometricLabel, systemImage: "touchid")
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+                #else
+                numericPad
+                    .frame(maxWidth: 280)
+
+                Button("确认解锁") {
+                    submitPin()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(pinInput.count < 4)
+                #endif
+
+                Spacer()
+            }
+            .padding(24)
+        }
+        .onAppear {
+            if lock.biometricEnabled && lock.isBiometricAvailable {
+                lock.unlockWithBiometrics()
+            }
+        }
+    }
+
+    private var numericPad: some View {
+        let rows: [[String]] = [
+            ["1", "2", "3"],
+            ["4", "5", "6"],
+            ["7", "8", "9"],
+            ["BIO", "0", "DEL"]
+        ]
+        return VStack(spacing: 14) {
+            ForEach(rows, id: \.self) { row in
+                HStack(spacing: 22) {
+                    ForEach(row, id: \.self) { key in
+                        padButton(key)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func padButton(_ key: String) -> some View {
+        switch key {
+        case "BIO":
+            if lock.biometricEnabled && lock.isBiometricAvailable {
+                Button {
+                    lock.unlockWithBiometrics()
+                } label: {
+                    Image(systemName: lock.biometricLabel == "面容 ID" ? "faceid" : "touchid")
+                        .font(.title2)
+                        .foregroundStyle(SaifuTheme.brandPrimary)
+                        .frame(width: 68, height: 68)
+                        .background(SaifuTheme.cardSurface)
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Color.clear.frame(width: 68, height: 68)
+            }
+        case "DEL":
+            Button {
+                if !pinInput.isEmpty { pinInput.removeLast() }
+            } label: {
+                Image(systemName: "delete.left")
+                    .font(.title3)
+                    .foregroundStyle(.primary)
+                    .frame(width: 68, height: 68)
+                    .background(SaifuTheme.subtleFill)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+        default:
+            Button {
+                guard pinInput.count < 6 else { return }
+                pinInput.append(key)
+                if pinInput.count == 6 {
+                    submitPin()
+                }
+            } label: {
+                Text(key)
+                    .font(.title2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .frame(width: 68, height: 68)
+                    .background(SaifuTheme.cardSurface)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func submitPin() {
+        guard pinInput.count >= 4 else { return }
+        if lock.unlockWithPin(pinInput) {
+            pinInput = ""
+        } else {
+            pinInput = ""
+        }
+    }
+}
+
+struct AppLockSettingsView: View {
+    @Environment(SaifuAppState.self) private var appState
+
+    enum PinSheetMode: Identifiable {
+        case enable
+        case change
+        case disable
+
+        var id: Int { hashValue }
+    }
+
+    @State private var sheetMode: PinSheetMode?
+    @State private var statusBanner: String?
+
+    private var lock: AppLockController { appState.appLock }
+
+    var body: some View {
+        @Bindable var lockBindable = appState.appLock
+
+        Form {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: lock.isLockEnabled ? "lock.fill" : "lock.open")
+                        .font(.title3)
+                        .foregroundStyle(lock.isLockEnabled ? SaifuTheme.incomeColor : .secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(lock.isLockEnabled ? "应用锁已开启" : "应用锁未开启")
+                            .font(.headline)
+                        Text("采用随机盐值 SHA-256 哈希存储，切入后台超过 10 秒自动重新锁定。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            if !lock.isLockEnabled {
+                Section {
+                    Button {
+                        sheetMode = .enable
+                    } label: {
+                        Label("设置 4–6 位 PIN 码", systemImage: "key.fill")
+                    }
+                }
+            } else {
+                Section("解锁方式") {
+                    if lock.isBiometricAvailable {
+                        Toggle("启用\(lock.biometricLabel)解锁", isOn: $lockBindable.biometricEnabled)
+                    } else {
+                        LabeledContent(lock.biometricLabel, value: "当前设备未配置")
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        sheetMode = .change
+                    } label: {
+                        Label("修改 PIN 码", systemImage: "key.horizontal")
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        sheetMode = .disable
+                    } label: {
+                        Label("关闭应用锁", systemImage: "lock.slash")
+                    }
+                }
+            }
+
+            if let statusBanner {
+                Section {
+                    Text(statusBanner)
+                        .font(.caption)
+                        .foregroundStyle(SaifuTheme.brandPrimary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("应用锁与隐私")
+        .saifuInlineNavigationTitle()
+        .sheet(item: $sheetMode) { mode in
+            PinSetupSheet(mode: mode) { msg in
+                statusBanner = msg
+            }
+        }
+    }
+}
+
+struct PinSetupSheet: View {
+    @Environment(SaifuAppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+
+    let mode: AppLockSettingsView.PinSheetMode
+    let onCompleted: (String) -> Void
+
+    @State private var currentPin: String = ""
+    @State private var newPin: String = ""
+    @State private var confirmPin: String = ""
+    @State private var errorMessage: String?
+
+    private var title: String {
+        switch mode {
+        case .enable: return "设置 PIN 码"
+        case .change: return "修改 PIN 码"
+        case .disable: return "关闭应用锁"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(SaifuTheme.expenseColor)
+                    }
+                }
+
+                if mode == .change || mode == .disable {
+                    Section("验证当前 PIN 码") {
+                        SecureField("输入当前 PIN 码", text: $currentPin)
+                            .saifuNumericPunctuationKeyboard()
+                    }
+                }
+
+                if mode == .enable || mode == .change {
+                    Section("新 PIN 码（4–6 位数字）") {
+                        SecureField("输入新 PIN 码", text: $newPin)
+                            .saifuNumericPunctuationKeyboard()
+                        SecureField("再次确认新 PIN 码", text: $confirmPin)
+                            .saifuNumericPunctuationKeyboard()
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(title)
+            .saifuInlineNavigationTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确认") { submit() }
+                }
+            }
+        }
+        .saifuMacSheetFrame(width: 400, height: 320)
+    }
+
+    private func submit() {
+        let lock = appState.appLock
+        switch mode {
+        case .disable:
+            if lock.disableLock(currentPin: currentPin) {
+                onCompleted("已关闭应用锁")
+                dismiss()
+            } else {
+                errorMessage = "当前 PIN 码不正确"
+            }
+        case .enable:
+            guard PinSecurityHelper.isValidPinFormat(newPin) else {
+                errorMessage = "PIN 码需为 4 至 6 位纯数字"
+                return
+            }
+            guard newPin == confirmPin else {
+                errorMessage = "两次输入的 PIN 码不一致"
+                return
+            }
+            if lock.enablePin(newPin) {
+                onCompleted("已开启 PIN 应用锁")
+                dismiss()
+            } else {
+                errorMessage = "设置失败，请重试"
+            }
+        case .change:
+            guard lock.unlockWithPin(currentPin) else {
+                errorMessage = "当前 PIN 码不正确"
+                return
+            }
+            guard PinSecurityHelper.isValidPinFormat(newPin) else {
+                errorMessage = "新 PIN 码需为 4 至 6 位纯数字"
+                return
+            }
+            guard newPin == confirmPin else {
+                errorMessage = "两次输入的新 PIN 码不一致"
+                return
+            }
+            if lock.enablePin(newPin) {
+                onCompleted("PIN 码修改成功")
+                dismiss()
+            } else {
+                errorMessage = "修改失败，请重试"
+            }
+        }
+    }
+}

@@ -41,15 +41,33 @@ public enum LedgerAnalytics {
         }
     }
 
-    public static func summarize(_ transactions: [Transaction]) -> LedgerSummary {
+    private static func convertTxCents(
+        _ tx: Transaction,
+        baseCurrencyCode: String,
+        rates: [String: CurrencyRate]
+    ) -> Int64 {
+        CurrencyConverter.convertCents(
+            amountCents: tx.amountCents,
+            fromCurrency: tx.currencyCode,
+            toCurrency: baseCurrencyCode,
+            rates: rates
+        )
+    }
+
+    public static func summarize(
+        _ transactions: [Transaction],
+        baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
+        rates: [String: CurrencyRate] = [:]
+    ) -> LedgerSummary {
         var rawExpense: Int64 = 0
         var refundOffset: Int64 = 0
         var income: Int64 = 0
         for tx in transactions {
+            let cents = convertTxCents(tx, baseCurrencyCode: baseCurrencyCode, rates: rates)
             switch tx.type {
-            case .expense: rawExpense += tx.amountCents
-            case .refund: refundOffset += tx.amountCents
-            case .income: income += tx.amountCents
+            case .expense: rawExpense += cents
+            case .refund: refundOffset += cents
+            case .income: income += cents
             case .transfer: break
             }
         }
@@ -63,9 +81,49 @@ public enum LedgerAnalytics {
         )
     }
 
+    public static func summarizeReimbursements(
+        _ transactions: [Transaction],
+        baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
+        rates: [String: CurrencyRate] = [:]
+    ) -> ReimbursementSummary {
+        var offsetsByOrig: [Int64: Int64] = [:]
+        for tx in transactions where tx.type == .refund {
+            if let origId = tx.relatedTransactionId {
+                offsetsByOrig[origId, default: 0] += convertTxCents(tx, baseCurrencyCode: baseCurrencyCode, rates: rates)
+            }
+        }
+        var pendingCount = 0
+        var pendingTotal: Int64 = 0
+        var reimbursedCount = 0
+        var reimbursedTotal: Int64 = 0
+
+        for tx in transactions where tx.type == .expense {
+            let cents = convertTxCents(tx, baseCurrencyCode: baseCurrencyCode, rates: rates)
+            switch tx.reimbursementStatus {
+            case .pending:
+                pendingCount += 1
+                let already = offsetsByOrig[tx.id] ?? 0
+                pendingTotal += max(cents - already, 0)
+            case .reimbursed:
+                reimbursedCount += 1
+                reimbursedTotal += cents
+            case .none:
+                break
+            }
+        }
+        return ReimbursementSummary(
+            pendingCount: pendingCount,
+            pendingTotalCents: pendingTotal,
+            reimbursedCount: reimbursedCount,
+            reimbursedTotalCents: reimbursedTotal
+        )
+    }
+
     public static func groupByDay(
         details: [TransactionDetail],
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
+        rates: [String: CurrencyRate] = [:]
     ) -> [DayTransactionGroup] {
         let sorted = details.sorted { $0.transaction.occurredAtEpochMs > $1.transaction.occurredAtEpochMs }
         let grouped = Dictionary(grouping: sorted) { detail in
@@ -78,10 +136,11 @@ public enum LedgerAnalytics {
             var refund: Int64 = 0
             var income: Int64 = 0
             for item in items {
+                let cents = convertTxCents(item.transaction, baseCurrencyCode: baseCurrencyCode, rates: rates)
                 switch item.transaction.type {
-                case .expense: rawExpense += item.transaction.amountCents
-                case .refund: refund += item.transaction.amountCents
-                case .income: income += item.transaction.amountCents
+                case .expense: rawExpense += cents
+                case .refund: refund += cents
+                case .income: income += cents
                 case .transfer: break
                 }
             }
@@ -96,7 +155,9 @@ public enum LedgerAnalytics {
 
     public static func dailySummaries(
         transactions: [Transaction],
-        calendar: Calendar = .current
+        calendar: Calendar = .current,
+        baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
+        rates: [String: CurrencyRate] = [:]
     ) -> [Date: DailySummary] {
         let grouped = Dictionary(grouping: transactions) { tx in
             let date = Date(timeIntervalSince1970: Double(tx.occurredAtEpochMs) / 1000.0)
@@ -104,7 +165,7 @@ public enum LedgerAnalytics {
         }
         var result: [Date: DailySummary] = [:]
         for (day, list) in grouped {
-            let summary = summarize(list)
+            let summary = summarize(list, baseCurrencyCode: baseCurrencyCode, rates: rates)
             result[day] = DailySummary(
                 date: day,
                 expenseCents: summary.totalExpenseCents,
@@ -154,7 +215,9 @@ public enum LedgerAnalytics {
     public static func computeBudgetProgress(
         resolvedBudgets: [ResolvedBudget],
         periodTransactions: [Transaction],
-        categories: [Category]
+        categories: [Category],
+        baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
+        rates: [String: CurrencyRate] = [:]
     ) -> [BudgetProgress] {
         let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
 
@@ -163,21 +226,22 @@ public enum LedgerAnalytics {
         var netByCategory: [Int64: Int64] = [:]
 
         for tx in periodTransactions {
+            let cents = convertTxCents(tx, baseCurrencyCode: baseCurrencyCode, rates: rates)
             switch tx.type {
             case .expense:
-                totalNetExpense += tx.amountCents
+                totalNetExpense += cents
                 if let catId = tx.categoryId {
-                    netByCategory[catId, default: 0] += tx.amountCents
+                    netByCategory[catId, default: 0] += cents
                     if let parentId = categoryMap[catId]?.parentId {
-                        netByCategory[parentId, default: 0] += tx.amountCents
+                        netByCategory[parentId, default: 0] += cents
                     }
                 }
             case .refund:
-                totalNetExpense -= tx.amountCents
+                totalNetExpense -= cents
                 if let catId = tx.categoryId {
-                    netByCategory[catId, default: 0] -= tx.amountCents
+                    netByCategory[catId, default: 0] -= cents
                     if let parentId = categoryMap[catId]?.parentId {
-                        netByCategory[parentId, default: 0] -= tx.amountCents
+                        netByCategory[parentId, default: 0] -= cents
                     }
                 }
             case .income, .transfer:
@@ -223,7 +287,10 @@ public enum LedgerAnalytics {
         type: TransactionType,
         transactions: [Transaction],
         categories: [Category],
-        calendar: Calendar = .current
+        groupByParentCategory: Bool = true,
+        calendar: Calendar = .current,
+        baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
+        rates: [String: CurrencyRate] = [:]
     ) -> StatisticsReport {
         let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
         let relevant = transactions.filter { tx in
@@ -242,7 +309,7 @@ public enum LedgerAnalytics {
 
         for tx in relevant {
             let sign: Int64 = (type == .expense && tx.type == .refund) ? -1 : 1
-            let delta = sign * tx.amountCents
+            let delta = sign * convertTxCents(tx, baseCurrencyCode: baseCurrencyCode, rates: rates)
             totalCents += delta
             if sign > 0 { txCount += 1 }
 
@@ -253,9 +320,9 @@ public enum LedgerAnalytics {
             }
 
             if let catId = tx.categoryId {
-                let topId = categoryMap[catId]?.parentId ?? catId
-                catAmounts[topId, default: 0] += delta
-                if sign > 0 { catCounts[topId, default: 0] += 1 }
+                let bucketId = groupByParentCategory ? (categoryMap[catId]?.parentId ?? catId) : catId
+                catAmounts[bucketId, default: 0] += delta
+                if sign > 0 { catCounts[bucketId, default: 0] += 1 }
             }
         }
 
@@ -266,10 +333,14 @@ public enum LedgerAnalytics {
             .filter { $0.value > 0 }
             .map { (catId, amount) -> CategoryStat in
                 let cat = categoryMap[catId]
+                let parent = cat?.parentId.flatMap { categoryMap[$0] }
+                let displayName = (!groupByParentCategory && parent != nil && cat != nil)
+                    ? "\(parent!.name) · \(cat!.name)"
+                    : (cat?.name ?? "未分类")
                 let pct = totalCents > 0 ? Double(amount) / Double(totalCents) : 0
                 return CategoryStat(
                     categoryId: catId,
-                    categoryName: cat?.name ?? "未分类",
+                    categoryName: displayName,
                     iconKey: cat?.iconKey ?? "other",
                     colorHex: cat?.colorHex ?? "#64748B",
                     amountCents: amount,
@@ -301,7 +372,10 @@ public enum LedgerAnalytics {
         type: TransactionType,
         transactions: [Transaction],
         categories: [Category],
-        calendar: Calendar = .current
+        groupByParentCategory: Bool = true,
+        calendar: Calendar = .current,
+        baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
+        rates: [String: CurrencyRate] = [:]
     ) -> StatisticsReport {
         let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
         let relevant = transactions.filter { tx in
@@ -319,7 +393,7 @@ public enum LedgerAnalytics {
 
         for tx in relevant {
             let sign: Int64 = (type == .expense && tx.type == .refund) ? -1 : 1
-            let delta = sign * tx.amountCents
+            let delta = sign * convertTxCents(tx, baseCurrencyCode: baseCurrencyCode, rates: rates)
             totalCents += delta
             if sign > 0 { txCount += 1 }
 
@@ -330,9 +404,9 @@ public enum LedgerAnalytics {
             }
 
             if let catId = tx.categoryId {
-                let topId = categoryMap[catId]?.parentId ?? catId
-                catAmounts[topId, default: 0] += delta
-                if sign > 0 { catCounts[topId, default: 0] += 1 }
+                let bucketId = groupByParentCategory ? (categoryMap[catId]?.parentId ?? catId) : catId
+                catAmounts[bucketId, default: 0] += delta
+                if sign > 0 { catCounts[bucketId, default: 0] += 1 }
             }
         }
 
@@ -343,10 +417,14 @@ public enum LedgerAnalytics {
             .filter { $0.value > 0 }
             .map { (catId, amount) -> CategoryStat in
                 let cat = categoryMap[catId]
+                let parent = cat?.parentId.flatMap { categoryMap[$0] }
+                let displayName = (!groupByParentCategory && parent != nil && cat != nil)
+                    ? "\(parent!.name) · \(cat!.name)"
+                    : (cat?.name ?? "未分类")
                 let pct = totalCents > 0 ? Double(amount) / Double(totalCents) : 0
                 return CategoryStat(
                     categoryId: catId,
-                    categoryName: cat?.name ?? "未分类",
+                    categoryName: displayName,
                     iconKey: cat?.iconKey ?? "other",
                     colorHex: cat?.colorHex ?? "#64748B",
                     amountCents: amount,

@@ -7,6 +7,8 @@ struct CalculatorKeypadView: View {
     let onSaveAndContinue: () -> Void
     let onSave: () -> Void
 
+    @State private var hapticTick: Int = 0
+
     private var hasOperator: Bool {
         ExpressionEvaluator.hasPendingOperator(expression)
     }
@@ -14,37 +16,53 @@ struct CalculatorKeypadView: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                keyButton("7") { expression = ExpressionEvaluator.appendDigit(expression, digit: "7") }
-                keyButton("8") { expression = ExpressionEvaluator.appendDigit(expression, digit: "8") }
-                keyButton("9") { expression = ExpressionEvaluator.appendDigit(expression, digit: "9") }
-                actionButton(systemName: "delete.left") {
+                keyButton("7") { appendDigit("7") }
+                keyButton("8") { appendDigit("8") }
+                keyButton("9") { appendDigit("9") }
+                symbolButton("delete.left", accessibilityLabel: "退格") {
                     expression = ExpressionEvaluator.backspace(expression)
+                    hapticTick += 1
                 }
             }
             HStack(spacing: 8) {
-                keyButton("4") { expression = ExpressionEvaluator.appendDigit(expression, digit: "4") }
-                keyButton("5") { expression = ExpressionEvaluator.appendDigit(expression, digit: "5") }
-                keyButton("6") { expression = ExpressionEvaluator.appendDigit(expression, digit: "6") }
-                keyButton("+") { expression = ExpressionEvaluator.appendOperator(expression, op: "+") }
+                keyButton("4") { appendDigit("4") }
+                keyButton("5") { appendDigit("5") }
+                keyButton("6") { appendDigit("6") }
+                operatorButton("+") {
+                    expression = ExpressionEvaluator.appendOperator(expression, op: "+")
+                    hapticTick += 1
+                }
             }
             HStack(spacing: 8) {
-                keyButton("1") { expression = ExpressionEvaluator.appendDigit(expression, digit: "1") }
-                keyButton("2") { expression = ExpressionEvaluator.appendDigit(expression, digit: "2") }
-                keyButton("3") { expression = ExpressionEvaluator.appendDigit(expression, digit: "3") }
-                keyButton("-") { expression = ExpressionEvaluator.appendOperator(expression, op: "-") }
+                keyButton("1") { appendDigit("1") }
+                keyButton("2") { appendDigit("2") }
+                keyButton("3") { appendDigit("3") }
+                operatorButton("−") {
+                    expression = ExpressionEvaluator.appendOperator(expression, op: "-")
+                    hapticTick += 1
+                }
             }
             HStack(spacing: 8) {
-                keyButton(".") { expression = ExpressionEvaluator.appendDecimalPoint(expression) }
-                keyButton("0") { expression = ExpressionEvaluator.appendDigit(expression, digit: "0") }
-                Button(action: onSaveAndContinue) {
+                keyButton(".") {
+                    expression = ExpressionEvaluator.appendDecimalPoint(expression)
+                    hapticTick += 1
+                }
+                keyButton("0") { appendDigit("0") }
+                Button {
+                    hapticTick += 1
+                    onSaveAndContinue()
+                } label: {
                     Text("再记一笔")
                         .font(.subheadline.weight(.medium))
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(Color(.secondarySystemFill))
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .background(SaifuTheme.controlFill)
                         .foregroundStyle(.primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
+
                 Button {
+                    hapticTick += 1
                     if hasOperator {
                         expression = ExpressionEvaluator.evaluateToDisplayString(expression)
                     } else {
@@ -53,37 +71,66 @@ struct CalculatorKeypadView: View {
                 } label: {
                     Text(hasOperator ? "=" : "保存")
                         .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .frame(maxWidth: .infinity, minHeight: 46)
                         .background(accentColor)
                         .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        .background(.regularMaterial)
+        .overlay(alignment: .top) {
+            Divider()
+        }
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.6), trigger: hapticTick)
+    }
+
+    private func appendDigit(_ ch: Character) {
+        expression = ExpressionEvaluator.appendDigit(expression, digit: ch)
+        hapticTick += 1
     }
 
     private func keyButton(_ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.title3.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(Color(.systemBackground))
+                .font(.title3.weight(.medium).monospacedDigit())
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(SaifuTheme.elevatedSurface)
                 .foregroundStyle(.primary)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(SaifuTheme.separatorColor.opacity(0.35), lineWidth: 0.5)
+                )
         }
+        .buttonStyle(.plain)
     }
 
-    private func actionButton(systemName: String, action: @escaping () -> Void) -> some View {
+    private func operatorButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.title3.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(SaifuTheme.controlFill)
+                .foregroundStyle(.primary)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func symbolButton(_ systemName: String, accessibilityLabel: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.title3)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(Color(.secondarySystemFill))
+                .font(.body.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(SaifuTheme.controlFill)
                 .foregroundStyle(.primary)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
     }
 }

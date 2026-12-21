@@ -162,4 +162,308 @@ struct SaifuCoreTests {
         #expect(report.totalAmountCents > 0)
         #expect(!report.categoryStats.isEmpty)
     }
+
+    // MARK: - Phase 2 Tests
+
+    @Test("PinSecurityHelper hashes and verifies 4-6 digit PINs with salt")
+    func testPinSecurityHelper() {
+        #expect(PinSecurityHelper.isValidPinFormat("1234") == true)
+        #expect(PinSecurityHelper.isValidPinFormat("123456") == true)
+        #expect(PinSecurityHelper.isValidPinFormat("123") == false)
+        #expect(PinSecurityHelper.isValidPinFormat("12ab") == false)
+
+        let hash = PinSecurityHelper.hashPin("2580")
+        #expect(hash != nil)
+        #expect(PinSecurityHelper.verifyPin("2580", storedHash: hash) == true)
+        #expect(PinSecurityHelper.verifyPin("0000", storedHash: hash) == false)
+    }
+
+    @Test("RecurringScheduleCalculator handles catch-up batches and short-month clamping")
+    func testRecurringCatchUp() throws {
+        let store = SaifuDataStore(storageURL: nil)
+        let rule = try store.upsertRecurringRule(RecurringRule(
+            name: "每月房租",
+            type: .expense,
+            amountCents: 300_000,
+            categoryId: 207,
+            accountId: 3,
+            frequency: .monthly,
+            interval: 1,
+            dayOfMonth: 31,
+            startDateIso: "2026-01-31",
+            nextRunDateIso: "2026-01-31"
+        ))
+        let batch = RecurringScheduleCalculator.computeDueBatch(
+            rule: rule,
+            today: CalendarDate(year: 2026, month: 3, day: 31)
+        )
+        #expect(batch.dueDates.map(\.isoString) == ["2026-01-31", "2026-02-28", "2026-03-31"])
+        #expect(batch.nextRunDateAfterBatch?.isoString == "2026-04-30")
+
+        let posted = store.processDueRecurringRules(today: CalendarDate(year: 2026, month: 2, day: 28))
+        #expect(posted == 2)
+        #expect(store.snapshot.accounts.first(where: { $0.id == 3 })!.balanceCents == -600_000)
+    }
+
+    @Test("CreditCardCalculator calculates utilization, repayment countdown, and interest-free days")
+    func testCreditCardCalculator() {
+        let card = Account(
+            id: 5,
+            name: "招行信用卡",
+            type: .creditCard,
+            balanceCents: -500_000,
+            creditLimitCents: 2_000_000,
+            billingDay: 5,
+            repaymentDay: 23,
+            reminderEnabled: true,
+            reminderDaysBefore: 3
+        )
+        let status = CreditCardCalculator.computeStatus(
+            account: card,
+            today: CalendarDate(year: 2026, month: 6, day: 21)
+        )
+        #expect(status.usedCreditCents == 500_000)
+        #expect(status.availableCreditCents == 1_500_000)
+        #expect(status.daysUntilRepayment == 2)
+        #expect(status.shouldRemindToday == true)
+        #expect(status.interestFreeDaysToday == 32) // Jun 21 -> Jul 5 bill -> Jul 23 due = 32 days
+    }
+
+    @Test("InstallmentCalculator distributes remainder to period 1 and settles early by remaining principal")
+    func testInstallmentPlanLifecycle() throws {
+        let store = SaifuDataStore(storageURL: nil)
+        let plan = try store.upsertInstallmentPlan(InstallmentPlan(
+            name: "iPad 分期",
+            accountId: 5,
+            categoryId: 206,
+            totalPrincipalCents: 100_000, // ¥1000 / 3 -> 333.34 + 333.33 + 333.33
+            totalPeriods: 3,
+            feePerPeriodCents: 500,
+            startDateIso: "2026-01-10",
+            nextDueDateIso: "2026-01-10"
+        ))
+        #expect(InstallmentCalculator.periodPrincipalCents(plan: plan, periodNumber: 1) == 33_334)
+        #expect(InstallmentCalculator.periodPrincipalCents(plan: plan, periodNumber: 2) == 33_333)
+        #expect(InstallmentCalculator.periodPrincipalCents(plan: plan, periodNumber: 3) == 33_333)
+
+        let p1 = try store.postNextInstallmentPeriod(planId: plan.id, date: CalendarDate(year: 2026, month: 1, day: 10))
+        #expect(p1.amountCents == 33_834) // 33334 + 500 fee
+
+        let early = try store.settleInstallmentEarly(planId: plan.id, date: CalendarDate(year: 2026, month: 2, day: 1))
+        #expect(early.amountCents == 66_666) // remaining principal without future fees
+        #expect(store.snapshot.installmentPlans.first(where: { $0.id == plan.id })?.status == .completed)
+    }
+
+    @Test("Refund and reimbursement offset original expense without inflating income")
+    func testRefundAndReimbursement() throws {
+        let store = SaifuDataStore(storageURL: nil)
+        let expense = try store.addTransaction(Transaction(
+            type: .expense,
+            amountCents: 20_000,
+            categoryId: 204,
+            accountId: 1,
+            occurredAtEpochMs: 1_700_000_000_000,
+            note: "出差打车",
+            reimbursementStatus: .pending
+        ))
+        // Partial refund of ¥50
+        _ = try store.recordRefund(
+            originalExpenseId: expense.id,
+            amountCents: 5_000,
+            accountId: 1,
+            occurredAtEpochMs: 1_700_000_010_000
+        )
+        // Reimburse remaining ¥150 to Bank account
+        let reimbursedCount = try store.reimburseExpenses(expenseIds: [expense.id], receiveAccountId: 3)
+        #expect(reimbursedCount == 1)
+
+        let summary = LedgerAnalytics.summarize(store.snapshot.transactions)
+        #expect(summary.totalExpenseCents == 0)
+        #expect(summary.totalIncomeCents == 0)
+        #expect(store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents == -15_000)
+        #expect(store.snapshot.accounts.first(where: { $0.id == 3 })!.balanceCents == 15_000)
+    }
+
+    // MARK: - Phase 3 Tests
+
+    @Test("CurrencyConverter converts cross-currency cents and formats symbols accurately")
+    func testCurrencyConverter() {
+        let customRates = Dictionary(
+            uniqueKeysWithValues: [
+                CurrencyRate(currencyCode: "CNY", displayName: "人民币", symbol: "¥", rateToCny: 1.0),
+                CurrencyRate(currencyCode: "USD", displayName: "美元", symbol: "$", rateToCny: 7.20),
+                CurrencyRate(currencyCode: "JPY", displayName: "日元", symbol: "JP¥", rateToCny: 0.05)
+            ].map { ($0.currencyCode, $0) }
+        )
+
+        // $10.00 -> ¥72.00
+        #expect(CurrencyConverter.convertCents(amountCents: 1_000, fromCurrency: "USD", toCurrency: "CNY", rates: customRates) == 7_200)
+        // $10.00 -> JP¥1,440.00
+        #expect(CurrencyConverter.convertCents(amountCents: 1_000, fromCurrency: "USD", toCurrency: "JPY", rates: customRates) == 144_000)
+        // Formatting
+        #expect(CurrencyConverter.formatCents(123_456, currencyCode: "USD", rates: customRates) == "$1,234.56")
+        #expect(CurrencyConverter.formatCents(5_000, currencyCode: "USD", rates: customRates, showPlus: true) == "+$50.00")
+        #expect(CurrencyConverter.formatCents(-5_000, currencyCode: "HKD") == "-HK$50.00")
+    }
+
+    @Test("BillImportParser detects and parses WeChat Pay and Alipay CSVs with dedup and auto-categorization")
+    func testBillImportParserWeChatAndAlipay() {
+        let categories = DefaultSeedData.defaultCategories()
+
+        let wechatCsv = """
+        微信支付账单明细
+        昵称：[测试用户]
+        ----------------------微信支付账单明细列表--------------------
+        交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态,交易单号,商户单号,备注
+        2026-06-15 12:30:00,商户消费,瑞幸咖啡,生椰拿铁,支出,¥18.50,零钱,支付成功,4200001234567890,M001,/
+        2026-06-15 18:00:00,微信红包,老王,红包,收入,¥100.00,零钱,已存入零钱,4200001234567891,M002,生日快乐
+        2026-06-15 19:00:00,商户消费,某网店,T恤,支出,¥99.00,零钱,已全额退款,4200001234567892,M003,/
+        2026-06-15 20:00:00,零钱通转入,零钱通,转入,/,¥500.00,招商银行,支付成功,4200001234567893,M004,/
+        """
+
+        let existingTxs = [
+            Transaction(
+                id: 99,
+                type: .expense,
+                amountCents: 1_850,
+                categoryId: 1,
+                accountId: 1,
+                occurredAtEpochMs: 1_700_000_000_000,
+                note: "已有",
+                externalId: "wechat:4200001234567890"
+            )
+        ]
+
+        let wxResult = BillImportParser.parseCsv(
+            rawText: wechatCsv,
+            categories: categories,
+            existingTransactions: existingTxs
+        )
+        #expect(wxResult.source == .wechat)
+        #expect(wxResult.items.count == 2)
+        #expect(wxResult.skippedCount == 2) // 已全额退款 + 中性交易 "/"
+        #expect(wxResult.duplicateCount == 1)
+        let coffeeItem = wxResult.items.first { $0.externalId == "wechat:4200001234567890" }
+        #expect(coffeeItem?.isDuplicate == true)
+        #expect(coffeeItem?.amountCents == 1_850)
+        #expect(coffeeItem?.suggestedCategoryId != nil) // Auto-categorized to 餐饮/咖啡
+
+        let alipayCsv = """
+        支付宝交易记录明细查询
+        ------------------------------------------------------------------------------------
+        交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态,交易订单号,商家订单号,备注
+        2026-06-16 08:45:10,交通出行,滴滴出行,didi@alipay.com,快车车费,支出,32.50,余额宝,交易成功,202606162200140001,S001,
+        2026-06-16 10:00:00,其他,某商家,shop@alipay.com,订单取消,支出,50.00,花呗,交易关闭,202606162200140002,S002,
+        """
+
+        let aliResult = BillImportParser.parseCsv(
+            rawText: alipayCsv,
+            categories: categories,
+            existingTransactions: []
+        )
+        #expect(aliResult.source == .alipay)
+        #expect(aliResult.items.count == 1)
+        #expect(aliResult.skippedCount == 1)
+        #expect(aliResult.items[0].amountCents == 3_250)
+        #expect(aliResult.items[0].externalId == "alipay:202606162200140001")
+    }
+
+    @Test("SaifuDataStore supports multi-ledger isolation, currency CRUD, batch bill import, and v1 upgrade")
+    func testPhase3StoreMultiLedgerCurrencyAndImport() throws {
+        let store = SaifuDataStore(storageURL: nil)
+        // Default ledger & currency rates seeded
+        #expect(store.snapshot.ledgers.count == 1)
+        #expect(store.snapshot.currencyRates.count == 11)
+
+        // Cannot archive the only active ledger
+        #expect(throws: SaifuStoreError.self) {
+            try store.archiveLedger(id: 1)
+        }
+
+        // Create second USD ledger
+        let travelLedger = try store.upsertLedger(Ledger(
+            name: "美国旅行",
+            iconKey: "travel",
+            colorHex: "#0EA5E9",
+            baseCurrencyCode: "USD",
+            isDefault: false
+        ))
+        #expect(travelLedger.id == 2)
+        #expect(travelLedger.baseCurrencyCode == "USD")
+
+        // Ledger-scoped budgets do not collide
+        store.upsertBudget(yearMonth: "2026-06", categoryId: nil, limitCents: 300_000, ledgerId: 1)
+        store.upsertBudget(yearMonth: "2026-06", categoryId: nil, limitCents: 100_000, ledgerId: 2)
+        #expect(store.snapshot.budgets.count == 2)
+
+        // Currency CRUD
+        _ = try store.upsertCurrencyRate(CurrencyRate(
+            currencyCode: "THB",
+            displayName: "泰铢",
+            symbol: "฿",
+            rateToCny: 0.21
+        ))
+        #expect(store.snapshot.currencyRates.contains(where: { $0.currencyCode == "THB" }))
+        #expect(throws: SaifuStoreError.self) {
+            try store.deleteCurrencyRate(code: "CNY")
+        }
+        try store.deleteCurrencyRate(code: "THB")
+        #expect(!store.snapshot.currencyRates.contains(where: { $0.currencyCode == "THB" }))
+
+        // Multi-currency LedgerAnalytics summary
+        let ratesMap = Dictionary(uniqueKeysWithValues: store.snapshot.currencyRates.map { ($0.currencyCode, $0) })
+        let mixedTxs = [
+            Transaction(id: 1, ledgerId: 1, type: .expense, amountCents: 10_000, currencyCode: "CNY", categoryId: 1, accountId: 1, occurredAtEpochMs: 1_700_000_000_000),
+            Transaction(id: 2, ledgerId: 1, type: .expense, amountCents: 1_000, currencyCode: "USD", categoryId: 1, accountId: 1, occurredAtEpochMs: 1_700_000_000_000)
+        ]
+        let cnySummary = LedgerAnalytics.summarize(mixedTxs, baseCurrencyCode: "CNY", rates: ratesMap)
+        // ¥100.00 + $10.00 * 7.25 = ¥172.50 (17,250 cents)
+        #expect(cnySummary.totalExpenseCents == 17_250)
+
+        // Batch bill import atomically updates balance
+        let initialBalance = store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents
+        let items = [
+            ImportedBillItem(
+                externalId: "wechat:1001",
+                source: .wechat,
+                occurredAtEpochMs: 1_700_000_000_000,
+                type: .expense,
+                amountCents: 2_500,
+                counterparty: "星巴克",
+                description: "美式",
+                paymentMethod: "零钱",
+                suggestedCategoryId: 1,
+                suggestedCategoryName: "餐饮",
+                note: "星巴克 · 美式",
+                isDuplicate: false
+            ),
+            ImportedBillItem(
+                externalId: "wechat:1002",
+                source: .wechat,
+                occurredAtEpochMs: 1_700_000_010_000,
+                type: .income,
+                amountCents: 5_000,
+                counterparty: "朋友",
+                description: "AA餐费",
+                paymentMethod: "零钱",
+                suggestedCategoryId: 101,
+                suggestedCategoryName: "其他收入",
+                note: "朋友 · AA餐费",
+                isDuplicate: false
+            )
+        ]
+        let importedCount = try store.importBillItems(items, accountId: 1, ledgerId: travelLedger.id)
+        #expect(importedCount == 2)
+        #expect(store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents == initialBalance + 2_500)
+        #expect(store.snapshot.transactions.filter { $0.ledgerId == travelLedger.id }.count == 2)
+
+        // Restoring Android v1 backup auto-populates default ledger & currency rates
+        let v1Json = """
+        {"schemaVersion":1,"appName":"Saifu","exportedAtEpochMs":1700000000000,"accounts":[],"categories":[],"budgets":[],"transactions":[]}
+        """
+        try store.restoreFromJson(v1Json)
+        #expect(!store.snapshot.ledgers.isEmpty)
+        #expect(store.snapshot.ledgers.contains(where: { $0.isDefault }))
+        #expect(!store.snapshot.currencyRates.isEmpty)
+    }
 }

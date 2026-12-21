@@ -713,6 +713,127 @@ public struct NetWorthSummary: Equatable, Sendable {
     public let netWorthCents: Int64
 }
 
+public struct CreditCardStatus: Identifiable, Equatable, Sendable {
+    public var id: Int64 { account.id }
+    public let account: Account
+    public let usedCreditCents: Int64
+    public let availableCreditCents: Int64?
+    public let utilizationRatio: Double?
+    public let nextBillingDate: CalendarDate?
+    public let nextRepaymentDate: CalendarDate?
+    public let daysUntilRepayment: Int?
+    public let interestFreeDaysToday: Int?
+    public let shouldRemindToday: Bool
+}
+
+public struct InstallmentSummary: Equatable, Sendable {
+    public let activePlanCount: Int
+    public let remainingPrincipalCents: Int64
+    public let remainingTotalWithFeesCents: Int64
+    public let nextPeriodTotalCents: Int64
+}
+
+public struct ReimbursementSummary: Equatable, Sendable {
+    public let pendingCount: Int
+    public let pendingTotalCents: Int64
+    public let reimbursedCount: Int
+    public let reimbursedTotalCents: Int64
+}
+
+/// Timezone-independent calendar date (`YYYY-MM-DD`) equivalent to Java `LocalDate`.
+public struct CalendarDate: Equatable, Hashable, Comparable, Sendable, Codable {
+    public let year: Int
+    public let month: Int // 1...12
+    public let day: Int   // 1...31
+
+    public init(year: Int, month: Int, day: Int) {
+        self.year = year
+        self.month = min(max(month, 1), 12)
+        let maxDay = YearMonthKey(year: year, month: self.month).daysInMonth(calendar: Self.gregorianUtc)
+        self.day = min(max(day, 1), maxDay)
+    }
+
+    public init?(isoString: String) {
+        let parts = isoString.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "-")
+        guard parts.count == 3,
+              let y = Int(parts[0]),
+              let m = Int(parts[1]),
+              let d = Int(parts[2]),
+              (1...12).contains(m) else { return nil }
+        let maxDay = YearMonthKey(year: y, month: m).daysInMonth(calendar: Self.gregorianUtc)
+        guard (1...maxDay).contains(d) else { return nil }
+        self.year = y
+        self.month = m
+        self.day = d
+    }
+
+    public static var gregorianUtc: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        return cal
+    }
+
+    public static func today(calendar: Calendar = .current) -> CalendarDate {
+        from(date: Date(), calendar: calendar)
+    }
+
+    public static func from(date: Date, calendar: Calendar = .current) -> CalendarDate {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        return CalendarDate(year: c.year ?? 2026, month: c.month ?? 1, day: c.day ?? 1)
+    }
+
+    public var isoString: String {
+        String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    public var yearMonth: YearMonthKey {
+        YearMonthKey(year: year, month: month)
+    }
+
+    /// ISO weekday: 1 = Monday ... 7 = Sunday
+    public var isoWeekday: Int {
+        let d = toDate(calendar: Self.gregorianUtc)
+        let wd = Self.gregorianUtc.component(.weekday, from: d) // 1 = Sun, 2 = Mon, ..., 7 = Sat
+        return wd == 1 ? 7 : wd - 1
+    }
+
+    public func toDate(calendar: Calendar = .current, hour: Int = 9) -> Date {
+        var c = DateComponents()
+        c.year = year
+        c.month = month
+        c.day = day
+        c.hour = hour
+        c.minute = 0
+        c.second = 0
+        return calendar.date(from: c) ?? Date()
+    }
+
+    public func addingDays(_ days: Int) -> CalendarDate {
+        let d = toDate(calendar: Self.gregorianUtc, hour: 12)
+        let shifted = Self.gregorianUtc.date(byAdding: .day, value: days, to: d) ?? d
+        return CalendarDate.from(date: shifted, calendar: Self.gregorianUtc)
+    }
+
+    public func addingMonthsClamped(_ months: Int, anchorDay: Int? = nil) -> CalendarDate {
+        let targetYm = yearMonth.addingMonths(months)
+        let maxDay = targetYm.daysInMonth(calendar: Self.gregorianUtc)
+        let desired = min(max(anchorDay ?? day, 1), maxDay)
+        return CalendarDate(year: targetYm.year, month: targetYm.month, day: desired)
+    }
+
+    public func daysUntil(_ other: CalendarDate) -> Int {
+        let d1 = toDate(calendar: Self.gregorianUtc, hour: 12)
+        let d2 = other.toDate(calendar: Self.gregorianUtc, hour: 12)
+        return Self.gregorianUtc.dateComponents([.day], from: d1, to: d2).day ?? 0
+    }
+
+    public static func < (lhs: CalendarDate, rhs: CalendarDate) -> Bool {
+        if lhs.year != rhs.year { return lhs.year < rhs.year }
+        if lhs.month != rhs.month { return lhs.month < rhs.month }
+        return lhs.day < rhs.day
+    }
+}
+
 public struct BudgetProgress: Identifiable, Equatable, Sendable {
     public var id: String { "\(budget.yearMonth)-\(budget.categoryId ?? -1)" }
     public let budget: Budget
@@ -774,6 +895,150 @@ public struct SearchFilter: Equatable, Sendable {
         self.accountId = accountId
         self.tagId = tagId
         self.reimbursementStatus = reimbursementStatus
+    }
+}
+
+// MARK: - Phase 3 Models (Bill Import, WebDAV Sync, Widget Snapshot)
+
+public enum BillImportSource: String, Codable, Sendable, Hashable {
+    case wechat = "WECHAT"
+    case alipay = "ALIPAY"
+    case unknown = "UNKNOWN"
+
+    public var displayName: String {
+        switch self {
+        case .wechat: return "微信支付"
+        case .alipay: return "支付宝"
+        case .unknown: return "未知来源"
+        }
+    }
+}
+
+public struct ImportedBillItem: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { externalId }
+    public let externalId: String
+    public let source: BillImportSource
+    public let occurredAtEpochMs: Int64
+    public let type: TransactionType
+    public let amountCents: Int64
+    public let counterparty: String
+    public let description: String
+    public let paymentMethod: String
+    public let suggestedCategoryId: Int64?
+    public let suggestedCategoryName: String
+    public let note: String
+    public let isDuplicate: Bool
+
+    public init(
+        externalId: String,
+        source: BillImportSource,
+        occurredAtEpochMs: Int64,
+        type: TransactionType,
+        amountCents: Int64,
+        counterparty: String,
+        description: String,
+        paymentMethod: String,
+        suggestedCategoryId: Int64?,
+        suggestedCategoryName: String,
+        note: String,
+        isDuplicate: Bool
+    ) {
+        self.externalId = externalId
+        self.source = source
+        self.occurredAtEpochMs = occurredAtEpochMs
+        self.type = type
+        self.amountCents = amountCents
+        self.counterparty = counterparty
+        self.description = description
+        self.paymentMethod = paymentMethod
+        self.suggestedCategoryId = suggestedCategoryId
+        self.suggestedCategoryName = suggestedCategoryName
+        self.note = note
+        self.isDuplicate = isDuplicate
+    }
+}
+
+public struct BillParseResult: Equatable, Sendable {
+    public let source: BillImportSource
+    public let items: [ImportedBillItem]
+    public let skippedCount: Int
+    public let duplicateCount: Int
+    public let errorMessage: String?
+
+    public init(
+        source: BillImportSource,
+        items: [ImportedBillItem],
+        skippedCount: Int,
+        duplicateCount: Int,
+        errorMessage: String? = nil
+    ) {
+        self.source = source
+        self.items = items
+        self.skippedCount = skippedCount
+        self.duplicateCount = duplicateCount
+        self.errorMessage = errorMessage
+    }
+}
+
+public struct WebDavConfig: Codable, Equatable, Sendable {
+    public var serverUrl: String
+    public var username: String
+    public var password: String
+    public var remoteFolder: String
+    public var lastSyncEpochMs: Int64?
+
+    public var isConfigured: Bool {
+        !serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !password.isEmpty
+    }
+
+    public init(
+        serverUrl: String = "",
+        username: String = "",
+        password: String = "",
+        remoteFolder: String = "/Saifu",
+        lastSyncEpochMs: Int64? = nil
+    ) {
+        self.serverUrl = serverUrl
+        self.username = username
+        self.password = password
+        self.remoteFolder = remoteFolder
+        self.lastSyncEpochMs = lastSyncEpochMs
+    }
+}
+
+public struct WidgetLedgerSnapshot: Codable, Equatable, Sendable {
+    public var ledgerName: String
+    public var baseCurrencyCode: String
+    public var currencySymbol: String
+    public var monthTitle: String
+    public var monthlyExpenseCents: Int64
+    public var monthlyIncomeCents: Int64
+    public var monthlyBalanceCents: Int64
+    public var pendingReimbursementCount: Int
+    public var updatedAtEpochMs: Int64
+
+    public init(
+        ledgerName: String = "日常账本",
+        baseCurrencyCode: String = "CNY",
+        currencySymbol: String = "¥",
+        monthTitle: String = "",
+        monthlyExpenseCents: Int64 = 0,
+        monthlyIncomeCents: Int64 = 0,
+        monthlyBalanceCents: Int64 = 0,
+        pendingReimbursementCount: Int = 0,
+        updatedAtEpochMs: Int64 = 0
+    ) {
+        self.ledgerName = ledgerName
+        self.baseCurrencyCode = baseCurrencyCode
+        self.currencySymbol = currencySymbol
+        self.monthTitle = monthTitle
+        self.monthlyExpenseCents = monthlyExpenseCents
+        self.monthlyIncomeCents = monthlyIncomeCents
+        self.monthlyBalanceCents = monthlyBalanceCents
+        self.pendingReimbursementCount = pendingReimbursementCount
+        self.updatedAtEpochMs = updatedAtEpochMs
     }
 }
 
