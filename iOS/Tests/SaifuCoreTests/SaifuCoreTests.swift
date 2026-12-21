@@ -466,4 +466,132 @@ struct SaifuCoreTests {
         #expect(store.snapshot.ledgers.contains(where: { $0.isDefault }))
         #expect(!store.snapshot.currencyRates.isEmpty)
     }
+
+    // MARK: - Phase 4 Tests
+
+    @Test("SnapshotMerger resolves offline ID collision, tombstones, attachment diff, and Schema v4 JSON")
+    func testPhase4SnapshotMergerAndSchemaV4() throws {
+        let baseAccounts = [
+            Account(id: 1, name: "微信", type: .digitalWallet, balanceCents: 100_000, initialBalanceCents: 100_000, createdAtEpochMs: 1000, updatedAtEpochMs: 1000),
+            Account(id: 2, name: "支付宝", type: .digitalWallet, balanceCents: 50_000, initialBalanceCents: 50_000, createdAtEpochMs: 1000, updatedAtEpochMs: 1000)
+        ]
+        let categories = DefaultSeedData.defaultCategories()
+        let localHash = String(repeating: "a", count: 64)
+        let remoteHash = String(repeating: "b", count: 64)
+
+        let local = BackupSnapshot(
+            exportedAtEpochMs: 4000,
+            accounts: [
+                Account(id: 1, name: "微信", type: .digitalWallet, balanceCents: 97_000, initialBalanceCents: 100_000, createdAtEpochMs: 1000, updatedAtEpochMs: 1000),
+                baseAccounts[1]
+            ],
+            categories: categories,
+            budgets: [Budget(id: 1, yearMonth: "2026-12", categoryId: nil, limitCents: 300_000, updatedAtEpochMs: 2000)],
+            transactions: [
+                Transaction(
+                    id: 10,
+                    type: .expense,
+                    amountCents: 3_000,
+                    categoryId: 1,
+                    accountId: 1,
+                    occurredAtEpochMs: 2000,
+                    note: "iOS 午饭",
+                    createdAtEpochMs: 2001,
+                    updatedAtEpochMs: 2001,
+                    attachmentPaths: ["\(localHash).jpg"]
+                ),
+                Transaction(
+                    id: 11,
+                    type: .expense,
+                    amountCents: 2_000,
+                    categoryId: 1,
+                    accountId: 2,
+                    occurredAtEpochMs: 2100,
+                    note: "将被远端删除",
+                    createdAtEpochMs: 2100,
+                    updatedAtEpochMs: 2100
+                )
+            ],
+            attachments: [AttachmentManifestItem(sha256: localHash, fileName: "\(localHash).jpg", sizeBytes: 1024, updatedAtEpochMs: 2001)]
+        )
+
+        let remote = BackupSnapshot(
+            exportedAtEpochMs: 4500,
+            accounts: [
+                Account(id: 1, name: "微信", type: .digitalWallet, balanceCents: 95_000, initialBalanceCents: 100_000, createdAtEpochMs: 1000, updatedAtEpochMs: 1000),
+                baseAccounts[1]
+            ],
+            categories: categories,
+            budgets: [Budget(id: 9, yearMonth: "2026-12", categoryId: nil, limitCents: 350_000, updatedAtEpochMs: 3500)],
+            transactions: [
+                Transaction(
+                    id: 10,
+                    type: .expense,
+                    amountCents: 5_000,
+                    categoryId: 1,
+                    accountId: 1,
+                    occurredAtEpochMs: 3000,
+                    note: "Android 晚饭",
+                    createdAtEpochMs: 3001,
+                    updatedAtEpochMs: 3001,
+                    attachmentPaths: ["/data/user/0/com.saifu.android/files/attachments/\(remoteHash).jpg"]
+                )
+            ],
+            tombstones: [SyncTombstone(entityType: .transaction, entityKey: "11", deletedAtEpochMs: 3200)],
+            attachments: [AttachmentManifestItem(sha256: remoteHash, fileName: "\(remoteHash).jpg", sizeBytes: 2048, updatedAtEpochMs: 3001)]
+        )
+
+        let result = SnapshotMerger.merge(local: local, remote: remote, nowEpochMs: 5000)
+        #expect(result.mergedSnapshot.transactions.count == 2)
+        #expect(result.summary.collisionReassignedCount == 1)
+        #expect(result.summary.deletedByTombstoneCount == 1)
+        #expect(result.summary.requiredUploadAttachmentHashes == [localHash])
+        #expect(result.summary.requiredDownloadAttachmentHashes == [remoteHash])
+        // Account 1 balance reconciled: 1000 - 30 - 50 = 920
+        #expect(result.mergedSnapshot.accounts.first(where: { $0.id == 1 })?.balanceCents == 92_000)
+        // Semantic budget merge prefers newer remote
+        #expect(result.mergedSnapshot.budgets.count == 1)
+        #expect(result.mergedSnapshot.budgets.first?.limitCents == 350_000)
+
+        let encoded = try JsonBackupCodec.encode(result.mergedSnapshot)
+        let decoded = try JsonBackupCodec.decode(encoded)
+        #expect(decoded.schemaVersion == 4)
+        #expect(decoded.tombstones.count == 1)
+        #expect(decoded.attachments.count == 2)
+    }
+
+    @Test("QuickBookkeepingParser parses Shortcuts phrases and WeChat/Alipay notifications")
+    func testPhase4QuickBookkeepingParser() {
+        let categories = DefaultSeedData.defaultCategories()
+        let accounts = DefaultSeedData.defaultAccounts(nowEpochMs: 1_700_000_000_000)
+
+        let lunch = QuickBookkeepingParser.parseQuickPhrase(
+            phrase: "午饭牛肉面 32.5 微信",
+            categories: categories,
+            accounts: accounts
+        )
+        #expect(lunch != nil)
+        #expect(lunch?.type == TransactionType.expense)
+        #expect(lunch?.amountCents == 3_250)
+        #expect(lunch?.suggestedAccountId == 1)
+
+        let wechatNotif = QuickBookkeepingParser.parsePaymentNotification(
+            packageName: QuickBookkeepingParser.wechatPackage,
+            title: "微信支付",
+            text: "你向星巴克付款¥36.00元",
+            categories: categories,
+            accounts: accounts
+        )
+        #expect(wechatNotif?.amountCents == 3_600)
+        #expect(wechatNotif?.type == TransactionType.expense)
+
+        let ignored = QuickBookkeepingParser.parsePaymentNotification(
+            packageName: QuickBookkeepingParser.alipayPackage,
+            title: "支付宝",
+            text: "验证码 123456 请勿泄露",
+            categories: categories,
+            accounts: accounts
+        )
+        #expect(ignored == nil)
+    }
 }

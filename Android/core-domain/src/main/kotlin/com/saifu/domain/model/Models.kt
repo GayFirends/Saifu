@@ -115,7 +115,8 @@ data class WebDavConfig(
     val username: String = "",
     val password: String = "",
     val remoteFolder: String = "/Saifu",
-    val lastSyncEpochMs: Long? = null
+    val lastSyncEpochMs: Long? = null,
+    val syncAttachments: Boolean = true
 ) {
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
@@ -154,7 +155,8 @@ data class Category(
     val parentId: Long? = null,
     val isSystem: Boolean = false,
     val isArchived: Boolean = false,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val updatedAtEpochMs: Long = 0L
 )
 
 @Serializable
@@ -163,7 +165,8 @@ data class Tag(
     val name: String,
     val colorHex: String = "#0F766E",
     val isArchived: Boolean = false,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val updatedAtEpochMs: Long = 0L
 )
 
 @Serializable
@@ -398,6 +401,87 @@ data class SearchFilter(
 )
 
 @Serializable
+enum class SyncEntityType {
+    LEDGER,
+    ACCOUNT,
+    CATEGORY,
+    TAG,
+    TRANSACTION,
+    BUDGET,
+    RECURRING_RULE,
+    INSTALLMENT_PLAN,
+    CURRENCY_RATE
+}
+
+@Serializable
+data class SyncTombstone(
+    val entityType: SyncEntityType,
+    val entityKey: String,
+    val deletedAtEpochMs: Long
+)
+
+@Serializable
+data class AttachmentManifestItem(
+    val sha256: String,
+    val fileName: String,
+    val sizeBytes: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+data class SnapshotMergeSummary(
+    val addedFromRemoteCount: Int = 0,
+    val updatedFromRemoteCount: Int = 0,
+    val deletedByTombstoneCount: Int = 0,
+    val collisionReassignedCount: Int = 0,
+    val requiredUploadAttachmentHashes: Set<String> = emptySet(),
+    val requiredDownloadAttachmentHashes: Set<String> = emptySet()
+)
+
+data class SnapshotMergeResult(
+    val mergedSnapshot: BackupSnapshot,
+    val summary: SnapshotMergeSummary
+)
+
+@Serializable
+enum class QuickCaptureSource {
+    WECHAT_NOTIFICATION,
+    ALIPAY_NOTIFICATION,
+    SHORTCUT_INTENT,
+    MANUAL_TEXT
+}
+
+data class QuickParsedTransaction(
+    val type: TransactionType,
+    val amountCents: Long,
+    val suggestedCategoryId: Long?,
+    val suggestedCategoryName: String,
+    val suggestedAccountId: Long?,
+    val suggestedAccountName: String,
+    val note: String,
+    val source: QuickCaptureSource,
+    val sourceLabel: String,
+    val dedupKey: String
+)
+
+@Serializable
+data class PendingAutoCapture(
+    val id: String,
+    val source: QuickCaptureSource,
+    val sourceLabel: String,
+    val rawTitle: String,
+    val rawText: String,
+    val type: TransactionType,
+    val amountCents: Long,
+    val suggestedCategoryId: Long? = null,
+    val suggestedCategoryName: String = "",
+    val suggestedAccountId: Long? = null,
+    val suggestedAccountName: String = "",
+    val note: String = "",
+    val capturedAtEpochMs: Long,
+    val dedupKey: String
+)
+
+@Serializable
 data class BackupSnapshot(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val appName: String = "Saifu",
@@ -413,9 +497,12 @@ data class BackupSnapshot(
     val installmentPlans: List<InstallmentPlan> = emptyList(),
     // Phase 3 collections (defaulted so v1/v2 JSON restores cleanly)
     val ledgers: List<Ledger> = emptyList(),
-    val currencyRates: List<CurrencyRate> = emptyList()
+    val currencyRates: List<CurrencyRate> = emptyList(),
+    // Phase 4 collections (defaulted so v1/v2/v3 JSON restores cleanly)
+    val tombstones: List<SyncTombstone> = emptyList(),
+    val attachments: List<AttachmentManifestItem> = emptyList()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 4
     }
 }

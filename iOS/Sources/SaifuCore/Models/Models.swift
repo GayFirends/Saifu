@@ -239,6 +239,7 @@ public struct Category: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var isSystem: Bool
     public var isArchived: Bool
     public var sortOrder: Int
+    public var updatedAtEpochMs: Int64
 
     public init(
         id: Int64 = 0,
@@ -249,7 +250,8 @@ public struct Category: Codable, Identifiable, Equatable, Hashable, Sendable {
         parentId: Int64? = nil,
         isSystem: Bool = false,
         isArchived: Bool = false,
-        sortOrder: Int = 0
+        sortOrder: Int = 0,
+        updatedAtEpochMs: Int64 = 0
     ) {
         self.id = id
         self.name = name
@@ -260,6 +262,7 @@ public struct Category: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.isSystem = isSystem
         self.isArchived = isArchived
         self.sortOrder = sortOrder
+        self.updatedAtEpochMs = updatedAtEpochMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -273,6 +276,7 @@ public struct Category: Codable, Identifiable, Equatable, Hashable, Sendable {
         isSystem = try c.decodeIfPresent(Bool.self, forKey: .isSystem) ?? false
         isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
         sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
     }
 }
 
@@ -282,19 +286,32 @@ public struct Tag: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var colorHex: String
     public var isArchived: Bool
     public var sortOrder: Int
+    public var updatedAtEpochMs: Int64
 
     public init(
         id: Int64 = 0,
         name: String,
         colorHex: String = "#0F766E",
         isArchived: Bool = false,
-        sortOrder: Int = 0
+        sortOrder: Int = 0,
+        updatedAtEpochMs: Int64 = 0
     ) {
         self.id = id
         self.name = name
         self.colorHex = colorHex
         self.isArchived = isArchived
         self.sortOrder = sortOrder
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        name = try c.decode(String.self, forKey: .name)
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#0F766E"
+        isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
     }
 }
 
@@ -986,6 +1003,7 @@ public struct WebDavConfig: Codable, Equatable, Sendable {
     public var password: String
     public var remoteFolder: String
     public var lastSyncEpochMs: Int64?
+    public var syncAttachments: Bool
 
     public var isConfigured: Bool {
         !serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -998,13 +1016,15 @@ public struct WebDavConfig: Codable, Equatable, Sendable {
         username: String = "",
         password: String = "",
         remoteFolder: String = "/Saifu",
-        lastSyncEpochMs: Int64? = nil
+        lastSyncEpochMs: Int64? = nil,
+        syncAttachments: Bool = true
     ) {
         self.serverUrl = serverUrl
         self.username = username
         self.password = password
         self.remoteFolder = remoteFolder
         self.lastSyncEpochMs = lastSyncEpochMs
+        self.syncAttachments = syncAttachments
     }
 }
 
@@ -1042,10 +1062,138 @@ public struct WidgetLedgerSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - Versioned Backup Snapshot (Schema v1/v2/v3)
+// MARK: - Phase 4 Models (Incremental Merge, Tombstones, Attachment Sync, Quick Capture)
+
+public enum SyncEntityType: String, Codable, CaseIterable, Sendable, Hashable {
+    case ledger = "LEDGER"
+    case account = "ACCOUNT"
+    case category = "CATEGORY"
+    case tag = "TAG"
+    case transaction = "TRANSACTION"
+    case budget = "BUDGET"
+    case recurringRule = "RECURRING_RULE"
+    case installmentPlan = "INSTALLMENT_PLAN"
+    case currencyRate = "CURRENCY_RATE"
+}
+
+public struct SyncTombstone: Codable, Equatable, Hashable, Sendable {
+    public var entityType: SyncEntityType
+    public var entityKey: String
+    public var deletedAtEpochMs: Int64
+
+    public init(
+        entityType: SyncEntityType,
+        entityKey: String,
+        deletedAtEpochMs: Int64
+    ) {
+        self.entityType = entityType
+        self.entityKey = entityKey
+        self.deletedAtEpochMs = deletedAtEpochMs
+    }
+}
+
+public struct AttachmentManifestItem: Codable, Equatable, Hashable, Sendable {
+    public var sha256: String
+    public var fileName: String
+    public var sizeBytes: Int64
+    public var updatedAtEpochMs: Int64
+
+    public init(
+        sha256: String,
+        fileName: String,
+        sizeBytes: Int64 = 0,
+        updatedAtEpochMs: Int64 = 0
+    ) {
+        self.sha256 = sha256
+        self.fileName = fileName
+        self.sizeBytes = sizeBytes
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+}
+
+public struct SnapshotMergeSummary: Equatable, Sendable {
+    public let addedFromRemoteCount: Int
+    public let updatedFromRemoteCount: Int
+    public let deletedByTombstoneCount: Int
+    public let collisionReassignedCount: Int
+    public let requiredUploadAttachmentHashes: Set<String>
+    public let requiredDownloadAttachmentHashes: Set<String>
+
+    public init(
+        addedFromRemoteCount: Int = 0,
+        updatedFromRemoteCount: Int = 0,
+        deletedByTombstoneCount: Int = 0,
+        collisionReassignedCount: Int = 0,
+        requiredUploadAttachmentHashes: Set<String> = [],
+        requiredDownloadAttachmentHashes: Set<String> = []
+    ) {
+        self.addedFromRemoteCount = addedFromRemoteCount
+        self.updatedFromRemoteCount = updatedFromRemoteCount
+        self.deletedByTombstoneCount = deletedByTombstoneCount
+        self.collisionReassignedCount = collisionReassignedCount
+        self.requiredUploadAttachmentHashes = requiredUploadAttachmentHashes
+        self.requiredDownloadAttachmentHashes = requiredDownloadAttachmentHashes
+    }
+}
+
+public struct SnapshotMergeResult: Equatable, Sendable {
+    public let mergedSnapshot: BackupSnapshot
+    public let summary: SnapshotMergeSummary
+
+    public init(mergedSnapshot: BackupSnapshot, summary: SnapshotMergeSummary) {
+        self.mergedSnapshot = mergedSnapshot
+        self.summary = summary
+    }
+}
+
+public enum QuickCaptureSource: String, Codable, Sendable, Hashable {
+    case wechatNotification = "WECHAT_NOTIFICATION"
+    case alipayNotification = "ALIPAY_NOTIFICATION"
+    case shortcutIntent = "SHORTCUT_INTENT"
+    case manualText = "MANUAL_TEXT"
+}
+
+public struct QuickParsedTransaction: Equatable, Sendable {
+    public let type: TransactionType
+    public let amountCents: Int64
+    public let suggestedCategoryId: Int64?
+    public let suggestedCategoryName: String
+    public let suggestedAccountId: Int64?
+    public let suggestedAccountName: String
+    public let note: String
+    public let source: QuickCaptureSource
+    public let sourceLabel: String
+    public let dedupKey: String
+
+    public init(
+        type: TransactionType,
+        amountCents: Int64,
+        suggestedCategoryId: Int64?,
+        suggestedCategoryName: String,
+        suggestedAccountId: Int64?,
+        suggestedAccountName: String,
+        note: String,
+        source: QuickCaptureSource,
+        sourceLabel: String,
+        dedupKey: String
+    ) {
+        self.type = type
+        self.amountCents = amountCents
+        self.suggestedCategoryId = suggestedCategoryId
+        self.suggestedCategoryName = suggestedCategoryName
+        self.suggestedAccountId = suggestedAccountId
+        self.suggestedAccountName = suggestedAccountName
+        self.note = note
+        self.source = source
+        self.sourceLabel = sourceLabel
+        self.dedupKey = dedupKey
+    }
+}
+
+// MARK: - Versioned Backup Snapshot (Schema v1/v2/v3/v4)
 
 public struct BackupSnapshot: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion: Int = 3
+    public static let currentSchemaVersion: Int = 4
 
     public var schemaVersion: Int
     public var appName: String
@@ -1060,6 +1208,8 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
     public var installmentPlans: [InstallmentPlan]
     public var ledgers: [Ledger]
     public var currencyRates: [CurrencyRate]
+    public var tombstones: [SyncTombstone]
+    public var attachments: [AttachmentManifestItem]
 
     public init(
         schemaVersion: Int = BackupSnapshot.currentSchemaVersion,
@@ -1074,7 +1224,9 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
         recurringRules: [RecurringRule] = [],
         installmentPlans: [InstallmentPlan] = [],
         ledgers: [Ledger] = [],
-        currencyRates: [CurrencyRate] = []
+        currencyRates: [CurrencyRate] = [],
+        tombstones: [SyncTombstone] = [],
+        attachments: [AttachmentManifestItem] = []
     ) {
         self.schemaVersion = schemaVersion
         self.appName = appName
@@ -1089,6 +1241,8 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
         self.installmentPlans = installmentPlans
         self.ledgers = ledgers
         self.currencyRates = currencyRates
+        self.tombstones = tombstones
+        self.attachments = attachments
     }
 
     public init(from decoder: Decoder) throws {
@@ -1106,5 +1260,7 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
         installmentPlans = try c.decodeIfPresent([InstallmentPlan].self, forKey: .installmentPlans) ?? []
         ledgers = try c.decodeIfPresent([Ledger].self, forKey: .ledgers) ?? []
         currencyRates = try c.decodeIfPresent([CurrencyRate].self, forKey: .currencyRates) ?? []
+        tombstones = try c.decodeIfPresent([SyncTombstone].self, forKey: .tombstones) ?? []
+        attachments = try c.decodeIfPresent([AttachmentManifestItem].self, forKey: .attachments) ?? []
     }
 }
