@@ -11,12 +11,12 @@ saifu/
 │   ├── 01-competitive-research.md      # 同类 App 互联网调研报告
 │   ├── 02-product-and-dev-plan.md      # 产品设计、页面流程与分阶段开发计划
 │   └── 03-architecture-and-schema.md   # 技术选型依据与跨平台数据契约（本文档）
-├── Android/                            # ✅ 当前阶段实现：Android 客户端（Kotlin + Jetpack Compose，v1.1 Phase 2 已完成）
-├── iOS/                                # 🔜 未来规划：iOS 客户端（Swift + SwiftUI，当前阶段不创建代码）
-└── shared/                             # 🔜 未来规划（可选）：升级 KMP 时从 Android/core-domain 抽离的跨平台核心模块
+├── Android/                            # ✅ Android 客户端（Kotlin + Jetpack Compose + Room v4，Phase 4.1 已完成）
+├── iOS/                                # ✅ Apple 多端客户端（Swift + SwiftUI + App Intents，iOS/iPadOS/macOS，Phase 4.1 已完成）
+└── shared/                             # 🔜 可选预留：未来若升级 KMP 时从 core-domain 抽离的共享模块
 ```
 
-> 注：按要求当前阶段无需创建 `iOS/` 或其他平台的实现代码，仅落地 `Android/` 工程与跨平台设计文档。
+> 注：Android `core-domain` 与 Apple `SaifuCore` 保持 1:1 领域模型、算法与 Schema v4 JSON 契约对齐。
 
 ---
 
@@ -146,20 +146,40 @@ saifu/
 | `status` | `Enum` | `ACTIVE` / `COMPLETED` / `CANCELLED` |
 | `note` | `String` | 备注 |
 
-### 8. 版本化 JSON 备份格式（`schemaVersion = 2`，向下兼容 `v1`）
+### 8. 版本化 JSON 备份格式演进（`schemaVersion = 4`，向下兼容 `v1 / v2 / v3`）
+
 ```json
 {
-  "schemaVersion": 2,
+  "schemaVersion": 4,
   "appName": "Saifu",
   "exportedAtEpochMs": 1797686400000,
   "budgetStartDay": 1,
+  "activeLedgerId": 1,
+  "ledgers": [ ... ],
+  "currencyRates": [ ... ],
   "accounts": [ ... ],
   "categories": [ ... ],
   "budgets": [ ... ],
   "tags": [ ... ],
   "recurringRules": [ ... ],
   "installmentPlans": [ ... ],
-  "transactions": [ ... ]
+  "transactions": [ ... ],
+  "tombstones": [
+    { "entityType": "TRANSACTION", "entityKey": "42", "deletedAtEpochMs": 1797686401234 }
+  ],
+  "attachments": [
+    { "sha256": "<64-hex>", "fileName": "<64-hex>.jpg", "sizeBytes": 128430, "mimeType": "image/jpeg", "updatedAtEpochMs": 1797686401234 }
+  ]
 }
 ```
-> 历史 `schemaVersion = 1` 备份不含 `tags`、`recurringRules`、`installmentPlans` 及 v2 扩展字段，导入时全部安全回退默认值，实现 100% 向下兼容。`iOS/` 端后续只需实现同一套 Schema v2 JSON Codec 与领域算法，即可与 `Android/` 端无缝双向互导数据。
+
+#### Schema v3 & v4 增量同步契约说明
+1. **v3 多账本与多币种扩展**：新增 `activeLedgerId`、`ledgers`（`Ledger`）、`currencyRates`（`CurrencyRate`），以及 `Transaction.externalId`（用于微信/支付宝账单导入去重）、`RecurringRule.ledgerId`、`InstallmentPlan.ledgerId`。
+2. **v4 双向增量合并（LWW + Tombstone）**：
+   - `Category`、`Tag`、`Ledger`、`CurrencyRate`、`Account`、`Transaction`、`Budget`、`RecurringRule`、`InstallmentPlan` 均具备 `updatedAtEpochMs`；
+   - 物理删除实体（如 `Transaction`、`RecurringRule`、`InstallmentPlan`、`CurrencyRate`）时在本地持久化 `SyncTombstone(entityType, entityKey, deletedAtEpochMs)`；
+   - 双端合并引擎 `SnapshotMerger`（Kotlin `core-domain` 与 Swift `SaifuCore` 1:1 镜像）先处理 Tombstone 覆盖，再按 `updatedAtEpochMs` 执行 Last-Write-Wins；对于双端离线新建导致的同 ID 不同实体（`createdAtEpochMs` 或核心指纹不一致），自动将远端实体重分配新 ID 并级联更新 `relatedTransactionId`、`parentId`、`accountId` 等引用；合并完成后基于账户期初余额与全量有效流水重算所有账户实时余额，确保绝对账实一致。
+3. **WebDAV 路径与 SHA-256 票据附件同步**：
+   - 远端快照文件位于 `<remoteFolder>/saifu-backup-v4.json`（首次升级时兼容回退读取 `<remoteFolder>/saifu-backup-v3.json`）；
+   - 票据图片按内容 SHA-256 命名存储为 `<sha256>.jpg`，同步时通过 `HEAD` 探测远端是否已存在，仅 `PUT` 上传缺失文件并 `GET` 拉取远端清单中本地缺失的票据图片至 `<remoteFolder>/attachments/<sha256>.jpg`。
+4. **向后兼容**：读取历史 `schemaVersion = 1 / 2 / 3` 快照时，缺失字段（`ledgers`、`currencyRates`、`tombstones`、`attachments`、`updatedAtEpochMs` 等）均安全回退至确定性默认值，保证历史备份 100% 可恢复。

@@ -10,10 +10,10 @@
   <img alt="macOS" src="https://img.shields.io/badge/macOS-14.0%2B-0071E3?style=flat-square&logo=macos&logoColor=white" />
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" />
   <img alt="Swift" src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" />
-  <img alt="Schema" src="https://img.shields.io/badge/Backup%20Schema-v3%20(v1%2Fv2%20兼容)-0F766E?style=flat-square" />
+  <img alt="Schema" src="https://img.shields.io/badge/Backup%20Schema-v4%20(v1%E2%80%93v3%20兼容)-0F766E?style=flat-square" />
 </p>
 
-**无开屏广告 · 无理财推销 · 无需强制登录 · Android 与 Apple 全家桶双端原生体验 · Schema v3 全量数据互通**
+**无开屏广告 · 无理财推销 · 无需强制登录 · Android 与 Apple 全家桶双端原生体验 · Schema v4 双向增量互通**
 
 [核心特性](#-核心特性) · [应用截图](#-应用截图) · [快速上手](#-快速上手与构建运行) · [多端同步与数据互通](#-多端同步与数据互通) · [架构与目录](#-项目架构与目录结构) · [未来计划表](#-未来计划表roadmap) · [文档与贡献](#-相关文档与参与贡献)
 
@@ -23,11 +23,11 @@
 
 ## 📖 项目简介
 
-**Saifu（财簿）** 是一款遵循**纯净、离线优先、账实一致**理念打造的多平台个人记账与资产管理应用。项目采用**按平台独立原生实现 + 跨平台统一数据契约（Schema v3）**的架构策略：
+**Saifu（财簿）** 是一款遵循**纯净、离线优先、账实一致**理念打造的多平台个人记账与资产管理应用。项目采用**按平台独立原生实现 + 跨平台统一数据契约（Schema v4）**的架构策略：
 
-- **Android 端 (`v2.0.0`)**：基于 **Kotlin 2.0 + Jetpack Compose + Material 3 + Room SQLite** 构建，核心领域层 `core-domain` 零 Android 依赖。
-- **Apple 多端 (`v3.0.0`)**：基于 **Swift 5.9 + SwiftUI + Swift Charts + WidgetKit** 单工程原生支持 **iOS 17+、iPadOS 17+ 与 macOS 14+**，iPhone 采用底部 4-Tab 导航，iPad 与 Mac 自动适配 `NavigationSplitView` 侧边栏与 `⌘N` 快捷键。
-- **双端无缝互通**：两端的金额均以整数最小货币单位（**分 / `Int64`**）存储以彻底避免浮点误差，并共享同一套版本化 JSON 快照（`saifu-backup-v3.json`，向下兼容 v1/v2），可通过 **WebDAV 云同步**或**本地 JSON 备份**在 Android、iPhone、iPad、Mac 之间无损流转。
+- **Android 端 (`v4.1.0`)**：基于 **Kotlin 2.0 + Jetpack Compose + Material 3 + Room SQLite** 构建，核心领域层 `core-domain` 零 Android 依赖；支持微信/支付宝支付通知本地监听半自动记账。
+- **Apple 多端 (`v4.1.0`)**：基于 **Swift 5.9 + SwiftUI + Swift Charts + WidgetKit + App Intents** 单工程原生支持 **iOS 17+、iPadOS 17+ 与 macOS 14+**，iPhone 采用底部 4-Tab 导航，iPad 与 Mac 自动适配 `NavigationSplitView` 侧边栏与 `⌘N` 快捷键，支持 Siri 与快捷指令一句话快记及 Apple Pay 自动化入账。
+- **双端无缝互通**：两端的金额均以整数最小货币单位（**分 / `Int64`**）存储以彻底避免浮点误差，并共享同一套版本化 JSON 快照（`saifu-backup-v4.json`，向下兼容 v1/v2/v3），可通过 **WebDAV 双向增量合并与 SHA-256 票据图片同步**或**本地 JSON 备份**在 Android、iPhone、iPad、Mac 之间无损流转。
 
 ---
 
@@ -47,8 +47,8 @@
 ### 3. 多场景扩展、导入与隐私安全
 - **多账本与多币种**：独立隔离家庭、旅行、项目等账本；内置 **11 种常用货币**（锚定 CNY）及自定义 ISO 币种汇率，外币消费与资产按汇率自动折算汇总。
 - **微信 / 支付宝 CSV 账单导入**：自动识别 UTF-8 / UTF-8 BOM / GB18030 (GBK) 编码与微信/支付宝表头，关键词智能分类、导入前逐条微调、按交易单号 (`externalId`) 与指纹双重去重后原子入账。
-- **WebDAV 云同步与本地备份**：原生支持坚果云、Nextcloud、群晖/飞牛 NAS 等标准 WebDAV 服务（连接测试、手动 Push/Pull、自动云备份），同时提供标准 UTF-8 BOM CSV 导出与 Schema v3 JSON 全量备份恢复。
-- **小组件与隐私保护**：提供 Android 桌面小组件 / App Shortcuts 与 Apple WidgetKit 桌面及锁屏小组件（深链一键拉起记一笔）；支持每日记账提醒、4–6 位随机盐值 SHA-256 PIN 应用锁及指纹 / Face ID / Touch ID 生物识别解锁。
+- **WebDAV 双向增量同步与图片附件同步**：原生支持坚果云、Nextcloud、群晖/飞牛 NAS 等标准 WebDAV 服务，基于 `updatedAtEpochMs`（LWW）+ Tombstone 逻辑删除 + 离线 ID 冲突自动重分配实现双向增量合并，并按 SHA-256 内容寻址增量同步票据图片（`attachments/<sha256>.jpg`）；同时保留全量 Push/Pull、UTF-8 BOM CSV 导出与 Schema v4 JSON 全量备份恢复。
+- **自动化记账、小组件与隐私保护**：Android 端支持本地监听微信支付/支付宝付款与收款通知进入待确认队列一键入账；Apple 端提供 **App Intents / Siri / 快捷指令**（一句话记账、快速记一笔、查询本月收支，适配轻点背面、操作按钮与 Apple Pay 自动化）；双端均配备桌面/锁屏小组件、每日记账提醒、4–6 位随机盐值 SHA-256 PIN 应用锁及生物识别解锁。
 
 ---
 
@@ -119,7 +119,7 @@
 
 ## 📊 各平台能力矩阵
 
-| 功能模块 | Android (`v2.0.0`) | iOS / iPadOS (`v3.0.0`) | macOS (`v3.0.0`) |
+| 功能模块 | Android (`v4.1.0`) | iOS / iPadOS (`v4.1.0`) | macOS (`v4.1.0`) |
 | :--- | :---: | :---: | :---: |
 | 极速记账 / 计算器键盘 / 再记一笔 | ✅ | ✅ | ✅（含 `⌘N` 快捷键） |
 | 流水明细 / 收支日历 / 多维搜索 | ✅ | ✅ | ✅（侧边栏视图） |
@@ -130,7 +130,8 @@
 | PIN 应用锁 / 生物识别 / 本地定时提醒 | ✅ | ✅ | ✅ |
 | 多账本隔离 / 11+ 多币种汇率换算 | ✅ | ✅ | ✅ |
 | 微信 &amp; 支付宝 CSV 账单导入与双重去重 | ✅ | ✅ | ✅ |
-| WebDAV 云同步（Schema v3 跨端互通） | ✅ | ✅ | ✅ |
+| WebDAV 双向增量合并 &amp; SHA-256 票据同步（Schema v4） | ✅ | ✅ | ✅ |
+| 自动化快记（通知监听 / Siri &amp; 快捷指令） | ✅（微信/支付宝通知监听） | ✅（App Intents / Siri / 快捷指令） | ✅（App Intents / Spotlight） |
 | 桌面 / 锁屏小组件与深链快捷记账 | ✅（AppWidget + Shortcuts） | ✅（WidgetKit 桌面 + 锁屏） | ✅（WidgetKit 桌面） |
 
 ---
@@ -215,11 +216,11 @@ open iOS/Saifu.xcodeproj
 
 Saifu 坚持 **数据归用户所有（Local-First & User-Owned）**，不依赖私有中心化云账号，提供三种自由的数据流转方式：
 
-1. **WebDAV 云同步（推荐多端协同）**
+1. **WebDAV 双向增量合并与附件同步（推荐多端协同）**
    - 在 **设置 → WebDAV 云同步** 中填入服务器地址（如坚果云 `https://dav.jianguoyun.com/dav`、Nextcloud 或自建 NAS）、用户名与应用密码。
-   - 双端默认读写 `<remoteFolder>/saifu-backup-v3.json` 全量快照，支持连接测试、手动 Push/Pull 及后台自动云备份。
+   - 双端默认读写 `<remoteFolder>/saifu-backup-v4.json`（自动兼容读取历史 `saifu-backup-v3.json`），采用 `updatedAtEpochMs`（LWW）+ Tombstone 逻辑删除 + 离线 ID 冲突自动重分配算法合并本地与远端变更，并按 SHA-256 增量同步 `<remoteFolder>/attachments/<sha256>.jpg` 票据图片，支持手动增量合并、全量 Push/Pull 及后台静默自动同步。
 2. **本地 JSON 全量备份与恢复**
-   - 支持导出 `schemaVersion = 3` 的完整 JSON 快照（含账本、账户、一二级分类、标签、预算、周期规则、分期计划、汇率与全部流水），并 **100% 向下兼容历史 v1 / v2 备份**。
+   - 支持导出 `schemaVersion = 4` 的完整 JSON 快照（含账本、账户、一二级分类、标签、预算、周期规则、分期计划、汇率、流水、逻辑删除 Tombstones 与附件清单），并 **100% 向下兼容历史 v1 / v2 / v3 备份**。
 3. **微信 / 支付宝账单导入与 CSV 导出**
    - 在微信或支付宝 App 中导出官方 CSV 账单文件，通过 **设置 → 账单导入** 直接导入，自动处理 GBK / UTF-8 编码并基于交易单号与内容指纹去重；亦可随时导出标准 UTF-8 BOM CSV 用 Excel / Numbers 进行二次分析。
 
@@ -242,12 +243,12 @@ saifu/
 │   │       ├── repository/                   # SaifuRepository & SaifuPreferences 抽象接口
 │   │       ├── usecase/                      # 余额联动、统计分析、预算/周期/信用卡/分期核心算法
 │   │       ├── util/                         # MoneyFormatter, ExpressionEvaluator, CurrencyConverter, PIN
-│   │       ├── codec/                        # CsvBackupCodec, JsonBackupCodec (v1–v3), BillImportParser
+│   │       ├── codec/                        # CsvBackupCodec, JsonBackupCodec (v1–v4), BillImportParser, SnapshotMerger, QuickBookkeepingParser
 │   │       └── seed/                         # 默认分类/账户/币种与演示数据生成器
-│   └── app/                                  # Android 应用层（19 个页面 + WorkManager + 小组件）
+│   └── app/                                  # Android 应用层（20 个页面 + WorkManager + 通知监听 + 小组件）
 │       └── src/main/java/com/saifu/android/
-│           ├── data/                         # Room SQLite (v3 + 显式迁移)、DAO、DataStore
-│           ├── system/                       # WorkManager 后台任务、WebDAV、通知、应用锁、桌面小组件
+│           ├── data/                         # Room SQLite (v4 + 显式迁移 + Tombstones)、DAO、DataStore
+│           ├── system/                       # WorkManager 后台任务、WebDAV 增量同步、支付通知监听、应用锁、桌面小组件
 │           ├── di/                           # AppContainer 手动依赖注入
 │           └── ui/                           # Material 3 主题、自定义图表/计算器键盘、ViewModels、页面
 └── iOS/                                      # Apple 全家桶原生工程（iOS / iPadOS / macOS）
@@ -275,13 +276,13 @@ saifu/
 | **Phase 1 · 核心闭环** | `v1.0` | 3 秒快记与计算器键盘、流水明细、收支日历、多维搜索、多账户原子余额、多维统计报表、自定义发薪日预算、CSV/JSON 备份、深色模式 | ✅ 已完成（Android &amp; Apple） |
 | **Phase 2 · 财务深化** | `v1.1` | 周期记账、二级分类 / 多标签 / 票据图片附件、退款与报销关联核销、信用卡额度 / 免息期提醒与分期计划、每日提醒与 PIN / 生物识别应用锁 | ✅ 已完成（Android &amp; Apple） |
 | **Phase 3 · 多端与协同** | `v2.0` / `v3.0` | iOS / iPadOS / macOS 原生多端客户端、多账本隔离、11+ 多币种汇率换算、微信/支付宝 CSV 导入去重、WebDAV 云同步、桌面与锁屏小组件 | ✅ 已完成（Android &amp; Apple） |
+| **Phase 4.1 · 同步增强与自动化记账** | `v4.1` | Schema v4 双向增量合并（LWW + Tombstone + 离线 ID 冲突重分配）、WebDAV SHA-256 票据图片增量同步、Android 微信/支付宝支付通知监听半自动记账、Apple App Intents / Siri / 快捷指令一句话快记 | ✅ 已完成（Android &amp; Apple） |
 
-### 后续规划（Phase 4 ~ Phase 5）
+### 后续规划（Phase 4.2 ~ Phase 5）
 
 | 阶段 | 目标时间窗 | 规划方向 | 具体功能项 | 优先级 |
 | :--- | :---: | :--- | :--- | :---: |
-| **Phase 4.1 · 同步增强与自动化记账** | `2027 Q1` | 零摩擦记账与更稳健的同步 | - **WebDAV 增量合并同步**（基于 `updatedAtEpochMs` + Tombstone 逻辑删除，解决双端同时离线修改冲突）<br>- **票据图片随 WebDAV 同步**（附件按哈希增量上传下载）<br>- **iOS 快捷指令 / App Intents**（支付后自动化弹窗记账、Siri 一句话记账）<br>- **Android 通知监听 / 无障碍半自动记账**（识别微信/支付宝付款通知一键入账） | 🔴 高 |
-| **Phase 4.2 · 智能解析与交互升级** | `2027 Q2` | AI 与自然语言效率 | - **一句话 / 语音本地自然语言记账**（如「午饭牛肉面 32 微信」自动提取分类、金额、账户与标签）<br>- **小票 / 账单截图 OCR 识别入账**（端侧 Vision / ML Kit 离线识别，保护隐私）<br>- **自定义报表周期与更多图表**（年度收支热力图、资产净值折线曲线、现金流桑基图）<br>- **更多平台账单导入**（银行对账单 PDF/CSV、Apple Card、自定义 CSV 映射模板） | 🟡 中 |
+| **Phase 4.2 · 智能解析与交互升级** | `2027 Q2` | AI 与自然语言效率 | - **小票 / 账单截图 OCR 识别入账**（端侧 Vision / ML Kit 离线识别，保护隐私）<br>- **语音与更强自然语言解析**（多币种、多标签、分期/转账语义提取）<br>- **自定义报表周期与更多图表**（年度收支热力图、资产净值折线曲线、现金流桑基图）<br>- **更多平台账单导入**（银行对账单 PDF/CSV、Apple Card、自定义 CSV 映射模板） | 🟡 中 |
 | **Phase 5 · 财务规划与生态拓展** | `2027 H2` | 长期财务健康与共享协作 | - **存钱目标与心愿单（Savings Goals）**（绑定账户/定投进度、达成日期预测）<br>- **实时在线汇率自动刷新**（可选接入公开汇率 API，仍保持离线兜底）<br>- **家庭 / 伴侣共享账本**（基于自托管后端或端到端加密共享同步方案，支持成员分摊）<br>- **数据端到端加密（E2EE）**（WebDAV 快照支持用户口令加密）<br>- **跨端生态与体验打磨**：watchOS / Wear OS 抬腕语音快记、iCloud CloudKit 可选同步、多语言国际化（English / 日本語） | 🟢 探索中 |
 
 > 💬 如果你有希望优先实现的功能或发现 Bug，欢迎通过 Issue 或 Pull Request 参与讨论与共建！

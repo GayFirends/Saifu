@@ -1,10 +1,10 @@
 # Saifu（财簿）Apple 多端客户端（iOS / iPadOS / macOS）
 
-基于 Android 版本跨平台数据契约（Schema v1/v2/v3）构建的纯原生 Swift + SwiftUI 客户端，遵循 Apple Human Interface Guidelines，单工程原生支持 **iOS 17+**、**iPadOS 17+** 与 **macOS 14+**。当前已完成 **Phase 1 MVP**、**Phase 2（F10–F14）** 与 **Phase 3（F15–F19）** 全量功能。
+基于 Android 版本跨平台数据契约（Schema v1–v4）构建的纯原生 Swift + SwiftUI 客户端，遵循 Apple Human Interface Guidelines，单工程原生支持 **iOS 17+**、**iPadOS 17+** 与 **macOS 14+**。当前已完成 **Phase 1 MVP**、**Phase 2（F10–F14）**、**Phase 3（F15–F19）** 与 **Phase 4.1（同步增强与自动化记账）** 全量功能。
 
-## 已完成功能（v3.0.0 · Phase 1 + Phase 2 + Phase 3）
+## 已完成功能（v4.1.0 · Phase 1 ~ Phase 4.1）
 
-- **Phase 1 核心记账**：原子余额仓储、计算器四则运算键盘、日历/多维度搜索、Swift Charts 统计图表、自定义发薪日预算周期与跨期顺延、多账户净资产、UTF-8 BOM CSV 导出与 Schema v1–v3 JSON 备份互通。
+- **Phase 1 核心记账**：原子余额仓储、计算器四则运算键盘、日历/多维度搜索、Swift Charts 统计图表、自定义发薪日预算周期与跨期顺延、多账户净资产、UTF-8 BOM CSV 导出与 Schema v1–v4 JSON 备份互通。
 - **F10 周期记账**：支持按天 / 工作日 / 按周 / 按月 / 按年重复规则、起止日期、启动自动补记、立即入账与启停切换。
 - **F11 二级分类、多标签与票据附件**：树形分类管理、记账页二级分类子条、统计页「一级汇总 / 二级明细」切换、父分类预算自动归集、多标签管理与筛选、`PhotosPicker` 本地 JPEG 压缩票据图片预览。
 - **F12 退款与报销管理**：支出支持单笔/多笔部分退款（校验累计退款 ≤ 原支出，冲减原支出统计/预算不虚增收入）；支持标记「待报销」并在独立报销管理页进行单笔/批量报销入账。
@@ -13,8 +13,9 @@
 - **F15 多账本隔离**：支持自定义名称、图标、配色与本位币的多账本 CRUD、归档/恢复、设为默认账本；流水、预算、周期规则与分期计划按账本严格隔离，账户资产全局共享；支持在 iPhone 顶部栏与 iPad/macOS 侧边栏一键切换账本。
 - **F16 多币种与汇率管理**：内置 11 种常用货币（锚定 CNY）及自定义币种 CRUD、快捷汇率换算器与恢复默认汇率；账户与交易均支持独立币种，外币流水/资产自动显示本位币折算预览，统计/预算/净资产/日历/报销全链路多币种聚合。
 - **F17 微信/支付宝账单导入**：支持 UTF-8 / UTF-8 BOM / UTF-16 / GB18030 (GBK) 智能编码解码，自动识别微信支付与支付宝 CSV 表头、过滤关闭/退款/不计收支行、关键词自动归类、交易单号与指纹双重去重、逐条分类微调及原子批量导入。
-- **F18 WebDAV 云同步**：原生 `URLSession` WebDAV 客户端（Basic Auth，密码优先 Keychain 持久化），内置坚果云 / Nextcloud 快捷预设，支持连接测试（`OPTIONS`/`PROPFIND`）、`MKCOL`+`PUT` 推送备份、`GET` 拉取恢复及后台静默自动同步，与 Android 端 `<remoteFolder>/saifu-backup-v3.json`（Schema v3）完全互通。
+- **F18 WebDAV 双向增量同步与票据附件同步**：原生 `URLSession` WebDAV 客户端（Basic Auth，密码优先 Keychain 持久化），内置坚果云 / Nextcloud 快捷预设，支持连接测试（`OPTIONS`/`PROPFIND`）、Schema v4 双向增量合并（LWW + Tombstone + 离线 ID 冲突重分配）、CryptoKit SHA-256 票据图片按需上传下载（`attachments/<sha256>.jpg`）、全量 Push/Pull 及后台静默自动同步，与 Android 端 `<remoteFolder>/saifu-backup-v4.json`（兼容读取 `saifu-backup-v3.json`）完全互通。
 - **F19 WidgetKit 桌面与锁屏小组件**：内嵌 `SaifuWidget.appex` 扩展，支持小/中号桌面小组件及 iOS 锁屏矩形/圆形小组件，展示当前账本本月收支与预算进度，并通过 `saifu://quick-add?type=expense|income|transfer` 深链一键拉起记一笔弹窗（兼容应用锁解锁后自动续跳）。
+- **F20 App Intents / Siri / 快捷指令快记**：注册 `一句话记账`、`快速记一笔`、`查询本月收支` 三个系统级 App Intents 与 `SaifuShortcutsProvider` 快捷短语，配合内置「快捷指令与 Siri」引导与本地一句话解析体验页，支持 Siri 语音记账、iPhone 轻点背面/操作按钮、Apple Pay 钱包交易自动化与 macOS Spotlight 快记。
 
 ## 目录结构
 
@@ -23,20 +24,21 @@ iOS/
 ├── Package.swift                 # SaifuCore Swift Package（支持命令行 swift test）
 ├── Saifu.xcodeproj/              # 原生多端 Xcode 工程（Saifu + SaifuWidget）
 ├── Sources/SaifuCore/            # 纯 Swift 领域层（与 Android core-domain 1:1 对齐）
-│   ├── Models/                   # 跨平台数据模型、CalendarDate 与 BackupSnapshot (Schema v1–v3)
+│   ├── Models/                   # 跨平台数据模型、CalendarDate 与 BackupSnapshot (Schema v1–v4 + Tombstones)
 │   ├── Utils/                    # MoneyFormatter, ExpressionEvaluator, CurrencyConverter, PinSecurityHelper
 │   ├── UseCases/                 # BalanceDelta, BudgetCycle, LedgerAnalytics, RecurringSchedule, CreditCard, Installment
-│   ├── Codec/                    # CsvBackupCodec, JsonBackupCodec (v1/v2/v3), BillImportParser (WeChat/Alipay)
+│   ├── Codec/                    # CsvBackupCodec, JsonBackupCodec (v1–v4), BillImportParser, SnapshotMerger, QuickBookkeepingParser
 │   ├── Seed/                     # 默认一/二级分类、账户、多账本与 11 币种汇率
-│   └── Store/                    # SaifuDataStore 离线原子持久化仓储
-├── Tests/SaifuCoreTests/         # Swift Testing 领域层单元测试（14 项全通过）
+│   └── Store/                    # SaifuDataStore 离线原子持久化仓储（含 Tombstone 跟踪与双向合并落盘）
+├── Tests/SaifuCoreTests/         # Swift Testing 领域层单元测试（17 项全通过）
 ├── SaifuWidget/                  # WidgetKit 桌面与锁屏小组件扩展（iOS / iPadOS / macOS）
 └── SaifuApp/                     # iOS / iPadOS / macOS 自适应 SwiftUI 界面
-    ├── SaifuApp.swift            # 入口、⌘N 快捷键、saifu:// 深链路由、应用锁与后台 WebDAV 自动同步
+    ├── SaifuApp.swift            # 入口、⌘N 快捷键、saifu:// 深链路由、应用锁、外部变更重载与后台 WebDAV 自动同步
+    ├── Intents/                  # SaifuAppIntents.swift（App Intents / Siri / 快捷指令动作与短语）
     ├── ViewModel/SaifuAppState.swift
-    ├── Services/                 # AttachmentStorage, NotificationManager, AppLockController, BillFileDecoder, WebDavSyncClient, WidgetSnapshotBridge
+    ├── Services/                 # AttachmentStorage (SHA-256), NotificationManager, AppLockController, BillFileDecoder, WebDavSyncClient, WidgetSnapshotBridge
     ├── Components/               # 语义自适应主题、SF Symbols 映射、计算器键盘、Swift Charts
-    └── Views/                    # 明细、记一笔、日历、搜索、统计、资产、预算、周期、分类与标签、报销、分期、多账本、币种汇率、账单导入、WebDAV、应用锁、设置
+    └── Views/                    # 明细、记一笔、日历、搜索、统计、资产、预算、周期、分类与标签、报销、分期、多账本、币种汇率、账单导入、WebDAV、快捷指令引导、应用锁、设置
 ```
 
 ## 运行测试与构建
