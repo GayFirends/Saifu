@@ -636,10 +636,28 @@ final class SaifuAppState {
     }
 
     @MainActor
+    func syncWebDavIncremental(_ config: WebDavConfig) async throws -> String {
+        saveWebDavConfig(config)
+        let report = try await WebDavSyncClient.syncIncremental(
+            config: config,
+            localSnapshot: store.snapshot
+        )
+        store.applyMergedSnapshot(report.mergedSnapshot)
+        ensureValidActiveLedger()
+        afterMutation(refreshCardReminders: true)
+        var updated = config
+        updated.lastSyncEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
+        saveWebDavConfig(updated)
+        return report.displayMessage
+    }
+
+    @MainActor
     func uploadBackupToWebDav(_ config: WebDavConfig) async throws -> String {
         saveWebDavConfig(config)
-        let json = try exportJsonBackup()
-        let msg = try await WebDavSyncClient.uploadBackupJson(config: config, jsonContent: json)
+        let msg = try await WebDavSyncClient.uploadBackupJson(
+            config: config,
+            snapshot: store.snapshot
+        )
         var updated = config
         updated.lastSyncEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
         saveWebDavConfig(updated)
@@ -649,21 +667,27 @@ final class SaifuAppState {
     @MainActor
     func downloadAndRestoreFromWebDav(_ config: WebDavConfig) async throws -> String {
         saveWebDavConfig(config)
-        let json = try await WebDavSyncClient.downloadBackupJson(config: config)
-        try restoreJsonBackup(json)
+        let (remoteSnapshot, downloadedAttachments) = try await WebDavSyncClient.downloadBackupSnapshot(config: config)
+        store.applyMergedSnapshot(remoteSnapshot)
+        ensureValidActiveLedger()
+        afterMutation(refreshCardReminders: true)
         var updated = config
         updated.lastSyncEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
         saveWebDavConfig(updated)
-        return "已从云端拉取并恢复数据（\(store.snapshot.transactions.count) 笔账单）"
+        let attSuffix = downloadedAttachments > 0 ? "，同步下载图片 \(downloadedAttachments) 张" : ""
+        return "已从云端覆盖恢复数据（\(store.snapshot.transactions.count) 笔账单\(attSuffix)）"
     }
 
     func triggerAutoWebDavSyncIfNeeded() {
         guard webDavAutoSyncEnabled, webDavConfig.isConfigured else { return }
         let config = webDavConfig
-        guard let json = try? exportJsonBackup() else { return }
+        let localSnapshot = store.snapshot
         Task {
-            if (try? await WebDavSyncClient.uploadBackupJson(config: config, jsonContent: json)) != nil {
+            if let report = try? await WebDavSyncClient.syncIncremental(config: config, localSnapshot: localSnapshot) {
                 await MainActor.run {
+                    self.store.applyMergedSnapshot(report.mergedSnapshot)
+                    self.ensureValidActiveLedger()
+                    self.afterMutation(refreshCardReminders: true)
                     var updated = self.webDavConfig
                     updated.lastSyncEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
                     self.saveWebDavConfig(updated)

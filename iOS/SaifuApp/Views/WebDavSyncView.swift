@@ -8,6 +8,7 @@ struct WebDavSyncView: View {
     @State private var username: String = ""
     @State private var password: String = ""
     @State private var remoteFolder: String = "/Saifu"
+    @State private var syncAttachments: Bool = true
     @State private var showPassword: Bool = false
 
     @State private var isBusy: Bool = false
@@ -28,7 +29,8 @@ struct WebDavSyncView: View {
             username: username,
             password: password,
             remoteFolder: remoteFolder,
-            lastSyncEpochMs: appState.webDavConfig.lastSyncEpochMs
+            lastSyncEpochMs: appState.webDavConfig.lastSyncEpochMs,
+            syncAttachments: syncAttachments
         )
     }
 
@@ -109,19 +111,21 @@ struct WebDavSyncView: View {
             } header: {
                 Text("WebDAV 服务器配置")
             } footer: {
-                Text("密码使用系统钥匙串加密保存。同步文件为 \(normalizedTargetPreview)，与 Android 端财簿 1:1 互通（坚果云请在网页端安全选项中生成应用专用密码）。")
+                Text("密码使用系统钥匙串加密保存。采用 Schema v4（\(normalizedTargetPreview)）按时间双向增量合并并支持 Tombstone 删改同步，小票图片按 SHA-256 增量同步至 attachments/ 目录，与 Android 端 1:1 互通（兼容 v3 备份）。")
             }
 
             Section("同步操作") {
-                Toggle("切至后台时自动上传云端", isOn: $state.webDavAutoSyncEnabled)
+                Toggle("同步小票图片附件（SHA-256 去重）", isOn: $syncAttachments)
+                Toggle("切至后台时自动双向增量同步", isOn: $state.webDavAutoSyncEnabled)
 
                 Button {
                     runTask {
-                        try await appState.testWebDavConnection(draftConfig)
+                        try await appState.syncWebDavIncremental(draftConfig)
                     }
                 } label: {
                     HStack {
-                        Label("测试连接并保存配置", systemImage: "antenna.radiowaves.left.and.right")
+                        Label("双向增量合并同步（推荐）", systemImage: "arrow.triangle.2.circlepath.icloud")
+                            .fontWeight(.semibold)
                         Spacer()
                         if isBusy { ProgressView().controlSize(.small) }
                     }
@@ -130,17 +134,26 @@ struct WebDavSyncView: View {
 
                 Button {
                     runTask {
+                        try await appState.testWebDavConnection(draftConfig)
+                    }
+                } label: {
+                    Label("测试连接并保存配置", systemImage: "antenna.radiowaves.left.and.right")
+                }
+                .disabled(isBusy || !draftConfig.isConfigured)
+
+                Button {
+                    runTask {
                         try await appState.uploadBackupToWebDav(draftConfig)
                     }
                 } label: {
-                    Label("上传本地数据至云端 (Push)", systemImage: "icloud.and.arrow.up")
+                    Label("覆盖上传至云端 (Push)", systemImage: "icloud.and.arrow.up")
                 }
                 .disabled(isBusy || !draftConfig.isConfigured)
 
                 Button {
                     showingPullConfirm = true
                 } label: {
-                    Label("从云端拉取并覆盖本地 (Pull)", systemImage: "icloud.and.arrow.down")
+                    Label("从云端覆盖拉取到本地 (Pull)", systemImage: "icloud.and.arrow.down")
                 }
                 .disabled(isBusy || !draftConfig.isConfigured)
             }
@@ -189,6 +202,7 @@ struct WebDavSyncView: View {
             username = cfg.username
             password = cfg.password
             remoteFolder = cfg.remoteFolder
+            syncAttachments = cfg.syncAttachments
         }
         .confirmationDialog("确认从云端恢复数据？", isPresented: $showingPullConfirm, titleVisibility: .visible) {
             Button("拉取并覆盖本地数据", role: .destructive) {
@@ -210,6 +224,7 @@ struct WebDavSyncView: View {
                 username = ""
                 password = ""
                 remoteFolder = "/Saifu"
+                syncAttachments = true
                 statusMessage = "已清除本地 WebDAV 配置"
                 statusIsError = false
             }

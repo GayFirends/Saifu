@@ -594,4 +594,43 @@ struct SaifuCoreTests {
         )
         #expect(ignored == nil)
     }
+
+    @Test("SaifuDataStore records tombstones on deletion and converges across two stores via SnapshotMerger")
+    func testPhase4StoreTombstoneAndBidirectionalMerge() throws {
+        let storeA = SaifuDataStore(storageURL: nil)
+        let tx1 = try storeA.addTransaction(Transaction(
+            type: .expense,
+            amountCents: 2_500,
+            categoryId: 1,
+            accountId: 1,
+            occurredAtEpochMs: 1_700_000_000_000,
+            note: "A端原始账单"
+        ))
+
+        // Clone store A's snapshot into store B
+        let storeB = SaifuDataStore(storageURL: nil)
+        storeB.applyMergedSnapshot(storeA.snapshot)
+        #expect(storeB.snapshot.transactions.count == 1)
+
+        // Delete tx1 on store B (records tombstone) and add tx2 on store B
+        try storeB.deleteTransaction(id: tx1.id)
+        #expect(storeB.snapshot.tombstones.contains(where: { $0.entityType == .transaction && $0.entityKey == String(tx1.id) }))
+
+        _ = try storeB.addTransaction(Transaction(
+            type: .income,
+            amountCents: 10_000,
+            categoryId: 101,
+            accountId: 1,
+            occurredAtEpochMs: 1_700_000_005_000,
+            note: "B端新增收入"
+        ))
+
+        // Merge store A (still has tx1) with store B (deleted tx1, added tx2)
+        let merged = SnapshotMerger.merge(local: storeA.snapshot, remote: storeB.snapshot)
+        storeA.applyMergedSnapshot(merged.mergedSnapshot)
+
+        #expect(storeA.snapshot.transactions.count == 1)
+        #expect(storeA.snapshot.transactions.first?.note == "B端新增收入")
+        #expect(merged.summary.deletedByTombstoneCount >= 1)
+    }
 }

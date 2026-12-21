@@ -14,8 +14,9 @@ public enum SaifuStoreError: Error, LocalizedError {
     }
 }
 
-/// Offline-first local repository persisting the full Schema v3 state atomically as JSON.
-/// Guarantees transactional balance updates on every transaction insert/update/delete.
+/// Offline-first local repository persisting the full Schema v4 state atomically as JSON.
+/// Guarantees transactional balance updates on every transaction insert/update/delete
+/// and tracks deletion tombstones for bidirectional WebDAV incremental sync.
 public final class SaifuDataStore {
     public private(set) var snapshot: BackupSnapshot
     private let storageURL: URL?
@@ -47,6 +48,29 @@ public final class SaifuDataStore {
         }
     }
 
+    /// Reloads snapshot from disk if another process (e.g. App Intents / Shortcuts) wrote updates.
+    @discardableResult
+    public func reloadFromDisk() -> Bool {
+        guard let url = storageURL,
+              FileManager.default.fileExists(atPath: url.path),
+              let raw = try? String(contentsOf: url, encoding: .utf8),
+              let decoded = try? JsonBackupCodec.decode(raw) else {
+            return false
+        }
+        let changed = decoded != self.snapshot
+        self.snapshot = decoded
+        ensurePhase3Defaults(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        return changed
+    }
+
+    public func applyMergedSnapshot(_ merged: BackupSnapshot) {
+        var normalized = merged
+        normalized.schemaVersion = BackupSnapshot.currentSchemaVersion
+        self.snapshot = normalized
+        ensurePhase3Defaults(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        persistIfNeeded()
+    }
+
     // MARK: - Transactions (Atomic Balance Linkage)
 
     @discardableResult
@@ -55,7 +79,7 @@ public final class SaifuDataStore {
             throw SaifuStoreError.validationFailed(error)
         }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let nextId = (snapshot.transactions.map(\.id).max() ?? 0) + 1
+        let nextId = nextEntityId(existingIds: snapshot.transactions.map(\.id), entityType: .transaction)
         var created = tx
         created.id = nextId
         if created.createdAtEpochMs == 0 { created.createdAtEpochMs = nowMs }
@@ -96,6 +120,18 @@ public final class SaifuDataStore {
         let oldTx = snapshot.transactions[index]
         applyAccountDeltas(BalanceDeltaCalculator.deltasForDelete(oldTx), nowMs: nowMs)
         snapshot.transactions.remove(at: index)
+        recordTombstone(entityType: .transaction, entityKey: String(id), deletedAtEpochMs: nowMs)
+
+        // Also cascade-delete linked refund transactions when deleting an original expense
+        if oldTx.type == .expense {
+            let linkedRefunds = snapshot.transactions.filter { $0.relatedTransactionId == id }
+            for refund in linkedRefunds {
+                applyAccountDeltas(BalanceDeltaCalculator.deltasForDelete(refund), nowMs: nowMs)
+                recordTombstone(entityType: .transaction, entityKey: String(refund.id), deletedAtEpochMs: nowMs)
+            }
+            snapshot.transactions.removeAll { $0.relatedTransactionId == id }
+        }
+
         snapshot.exportedAtEpochMs = nowMs
         persistIfNeeded()
     }
@@ -161,16 +197,22 @@ public final class SaifuDataStore {
 
     @discardableResult
     public func upsertCategory(_ category: Category) -> Category {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if let idx = snapshot.categories.firstIndex(where: { $0.id == category.id && category.id > 0 }) {
-            snapshot.categories[idx] = category
+            var updated = category
+            updated.updatedAtEpochMs = nowMs
+            snapshot.categories[idx] = updated
+            snapshot.exportedAtEpochMs = nowMs
             persistIfNeeded()
-            return category
+            return updated
         } else {
             let nextId = (snapshot.categories.map(\.id).max() ?? 300) + 1
             var created = category
             created.id = nextId
             created.sortOrder = snapshot.categories.count + 1
+            created.updatedAtEpochMs = nowMs
             snapshot.categories.append(created)
+            snapshot.exportedAtEpochMs = nowMs
             persistIfNeeded()
             return created
         }
@@ -178,23 +220,32 @@ public final class SaifuDataStore {
 
     public func archiveCategory(id: Int64) {
         if let idx = snapshot.categories.firstIndex(where: { $0.id == id }) {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             snapshot.categories[idx].isArchived = true
+            snapshot.categories[idx].updatedAtEpochMs = nowMs
+            snapshot.exportedAtEpochMs = nowMs
             persistIfNeeded()
         }
     }
 
     @discardableResult
     public func upsertTag(_ tag: Tag) -> Tag {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if let idx = snapshot.tags.firstIndex(where: { $0.id == tag.id && tag.id > 0 }) {
-            snapshot.tags[idx] = tag
+            var updated = tag
+            updated.updatedAtEpochMs = nowMs
+            snapshot.tags[idx] = updated
+            snapshot.exportedAtEpochMs = nowMs
             persistIfNeeded()
-            return tag
+            return updated
         } else {
             let nextId = (snapshot.tags.map(\.id).max() ?? 0) + 1
             var created = tag
             created.id = nextId
             created.sortOrder = snapshot.tags.count + 1
+            created.updatedAtEpochMs = nowMs
             snapshot.tags.append(created)
+            snapshot.exportedAtEpochMs = nowMs
             persistIfNeeded()
             return created
         }
@@ -202,7 +253,10 @@ public final class SaifuDataStore {
 
     public func archiveTag(id: Int64) {
         if let idx = snapshot.tags.firstIndex(where: { $0.id == id }) {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             snapshot.tags[idx].isArchived = true
+            snapshot.tags[idx].updatedAtEpochMs = nowMs
+            snapshot.exportedAtEpochMs = nowMs
             persistIfNeeded()
         }
     }
@@ -301,7 +355,7 @@ public final class SaifuDataStore {
             persistIfNeeded()
             return updated
         } else {
-            let nextId = (snapshot.recurringRules.map(\.id).max() ?? 0) + 1
+            let nextId = nextEntityId(existingIds: snapshot.recurringRules.map(\.id), entityType: .recurringRule)
             var created = rule
             created.id = nextId
             created.createdAtEpochMs = nowMs
@@ -313,8 +367,13 @@ public final class SaifuDataStore {
     }
 
     public func deleteRecurringRule(id: Int64) {
-        snapshot.recurringRules.removeAll { $0.id == id }
-        persistIfNeeded()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if snapshot.recurringRules.contains(where: { $0.id == id }) {
+            snapshot.recurringRules.removeAll { $0.id == id }
+            recordTombstone(entityType: .recurringRule, entityKey: String(id), deletedAtEpochMs: nowMs)
+            snapshot.exportedAtEpochMs = nowMs
+            persistIfNeeded()
+        }
     }
 
     @discardableResult
@@ -405,7 +464,7 @@ public final class SaifuDataStore {
             persistIfNeeded()
             return updated
         } else {
-            let nextId = (snapshot.installmentPlans.map(\.id).max() ?? 0) + 1
+            let nextId = nextEntityId(existingIds: snapshot.installmentPlans.map(\.id), entityType: .installmentPlan)
             var created = plan
             created.id = nextId
             created.createdAtEpochMs = nowMs
@@ -481,14 +540,22 @@ public final class SaifuDataStore {
 
     public func cancelInstallmentPlan(planId: Int64) {
         if let idx = snapshot.installmentPlans.firstIndex(where: { $0.id == planId }) {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             snapshot.installmentPlans[idx].status = .cancelled
+            snapshot.installmentPlans[idx].updatedAtEpochMs = nowMs
+            snapshot.exportedAtEpochMs = nowMs
             persistIfNeeded()
         }
     }
 
     public func deleteInstallmentPlan(planId: Int64) {
-        snapshot.installmentPlans.removeAll { $0.id == planId }
-        persistIfNeeded()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if snapshot.installmentPlans.contains(where: { $0.id == planId }) {
+            snapshot.installmentPlans.removeAll { $0.id == planId }
+            recordTombstone(entityType: .installmentPlan, entityKey: String(planId), deletedAtEpochMs: nowMs)
+            snapshot.exportedAtEpochMs = nowMs
+            persistIfNeeded()
+        }
     }
 
     @discardableResult
@@ -639,8 +706,10 @@ public final class SaifuDataStore {
         if upper == CurrencyConverter.defaultCurrency {
             throw SaifuStoreError.validationFailed("基准货币 CNY 不可删除")
         }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         snapshot.currencyRates.removeAll { $0.currencyCode.uppercased() == upper }
-        snapshot.exportedAtEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
+        recordTombstone(entityType: .currencyRate, entityKey: upper, deletedAtEpochMs: nowMs)
+        snapshot.exportedAtEpochMs = nowMs
         persistIfNeeded()
     }
 
@@ -671,7 +740,7 @@ public final class SaifuDataStore {
         let fallbackIncomeCatId = snapshot.categories
             .first(where: { $0.type == .income && !$0.isArchived && $0.parentId == nil })?.id ?? 101
 
-        var nextId = (snapshot.transactions.map(\.id).max() ?? 0) + 1
+        var nextId = nextEntityId(existingIds: snapshot.transactions.map(\.id), entityType: .transaction)
         var staged: [Transaction] = []
         var totalDeltas: [Int64: Int64] = [:]
 
@@ -772,6 +841,31 @@ public final class SaifuDataStore {
                 ),
                 at: 0
             )
+        }
+    }
+
+    private func nextEntityId(existingIds: [Int64], entityType: SyncEntityType) -> Int64 {
+        let maxExisting = existingIds.max() ?? 0
+        let maxTombstone = snapshot.tombstones
+            .filter { $0.entityType == entityType }
+            .compactMap { Int64($0.entityKey) }
+            .max() ?? 0
+        return max(maxExisting, maxTombstone) + 1
+    }
+
+    private func recordTombstone(entityType: SyncEntityType, entityKey: String, deletedAtEpochMs: Int64) {
+        if let idx = snapshot.tombstones.firstIndex(where: {
+            $0.entityType == entityType && $0.entityKey == entityKey
+        }) {
+            if deletedAtEpochMs > snapshot.tombstones[idx].deletedAtEpochMs {
+                snapshot.tombstones[idx].deletedAtEpochMs = deletedAtEpochMs
+            }
+        } else {
+            snapshot.tombstones.append(SyncTombstone(
+                entityType: entityType,
+                entityKey: entityKey,
+                deletedAtEpochMs: deletedAtEpochMs
+            ))
         }
     }
 
