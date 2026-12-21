@@ -40,6 +40,7 @@ struct SaifuApp: App {
                     appState.triggerAutoWebDavSyncIfNeeded()
                 case .active:
                     appState.appLock.handleForegroundTransition()
+                    appState.reloadFromExternalChange()
                 default:
                     break
                 }

@@ -77,6 +77,12 @@ struct SettingsView: View {
                             Label("WebDAV 云同步", systemImage: "icloud")
                         }
                     }
+
+                    NavigationLink {
+                        ShortcutsGuideView()
+                    } label: {
+                        Label("快捷指令与 Siri 快记", systemImage: "bolt.horizontal.circle")
+                    }
                 }
 
                 Section("记账工具与管理") {
@@ -199,7 +205,7 @@ struct SettingsView: View {
                 } header: {
                     Text("数据备份与导出")
                 } footer: {
-                    Text("JSON 备份与 Android 端 Schema v1–v3 完全互通，可直接通过「文件」或「访达」跨端迁移。")
+                    Text("JSON 备份与 Android 端 Schema v1–v4 完全互通，可直接通过「文件」或「访达」跨端迁移。")
                 }
 
                 Section("体验数据") {
@@ -212,7 +218,7 @@ struct SettingsView: View {
                 }
 
                 Section("关于财簿") {
-                    LabeledContent("版本", value: "3.0.0 (Phase 3)")
+                    LabeledContent("版本", value: "4.1.0 (Phase 4.1)")
                     LabeledContent("数据契约", value: "Schema v\(BackupSnapshot.currentSchemaVersion)")
                 }
             }

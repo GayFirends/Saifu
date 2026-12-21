@@ -122,6 +122,21 @@ final class SaifuAppState {
         }
         syncCreditCardReminders()
         syncWidgetSnapshot()
+
+        NotificationCenter.default.addObserver(
+            forName: .saifuExternalStoreDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.reloadFromExternalChange()
+        }
+    }
+
+    func reloadFromExternalChange() {
+        if store.reloadFromDisk() {
+            ensureValidActiveLedger()
+            afterMutation(refreshCardReminders: true)
+        }
     }
 
     var preferredColorScheme: ColorScheme? {
