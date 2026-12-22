@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -75,7 +76,10 @@ fun WebDavSyncScreen(
     var password by remember(state.config.password) { mutableStateOf(state.config.password) }
     var remoteFolder by remember(state.config.remoteFolder) { mutableStateOf(state.config.remoteFolder) }
     var syncAttachments by remember(state.config.syncAttachments) { mutableStateOf(state.config.syncAttachments) }
+    var e2eeEnabled by remember(state.config.e2eeEnabled) { mutableStateOf(state.config.e2eeEnabled) }
+    var e2eePassphrase by remember(state.config.e2eePassphrase) { mutableStateOf(state.config.e2eePassphrase) }
     var showPassword by remember { mutableStateOf(false) }
+    var showPassphrase by remember { mutableStateOf(false) }
     var showPullConfirm by remember { mutableStateOf(false) }
     var autoSyncEnabled by remember { mutableStateOf(WebDavAutoSyncWorker.isEnabled(context)) }
 
@@ -85,7 +89,9 @@ fun WebDavSyncScreen(
         password = password,
         remoteFolder = remoteFolder.trim().ifBlank { "/Saifu" },
         lastSyncEpochMs = state.config.lastSyncEpochMs,
-        syncAttachments = syncAttachments
+        syncAttachments = syncAttachments,
+        e2eeEnabled = e2eeEnabled,
+        e2eePassphrase = e2eePassphrase
     )
 
     LaunchedEffect(state.statusMessage) {
@@ -127,7 +133,7 @@ fun WebDavSyncScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV 服务。升级至 Schema v4 双向增量合并（基于 updatedAtEpochMs 与 Tombstone 逻辑删除），支持票据图片按 SHA-256 哈希增量同步，兼容历史 v3 快照。",
+                        text = "支持坚果云、Nextcloud、群晖 NAS 等标准 WebDAV 服务。升级至 Schema v5 双向增量合并（含存钱目标、共享账本成员与 AA 分摊，向下兼容 v4/v3 快照），可选开启端到端加密（PBKDF2-SHA256 + AES-256-GCM，Android/iOS/macOS 通用）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.subtleText
                     )
@@ -186,6 +192,78 @@ fun WebDavSyncScreen(
                         ) {
                             Text("测试连接")
                         }
+                    }
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.cardContainer)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text("端到端加密（E2EE）", style = MaterialTheme.typography.titleSmall)
+                            }
+                            Text(
+                                text = "使用自定义口令在本地执行 AES-256-GCM 加密后上传，云端存储密文信封",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.subtleText
+                            )
+                        }
+                        Switch(
+                            checked = e2eeEnabled,
+                            onCheckedChange = { checked ->
+                                e2eeEnabled = checked
+                                viewModel.saveConfig(currentConfig().copy(e2eeEnabled = checked))
+                            }
+                        )
+                    }
+                    if (e2eeEnabled) {
+                        OutlinedTextField(
+                            value = e2eePassphrase,
+                            onValueChange = { e2eePassphrase = it },
+                            label = { Text("E2EE 加密口令（至少 6 位，多端需保持一致）") },
+                            supportingText = {
+                                Text(
+                                    if (e2eePassphrase.length < 6) {
+                                        "口令长度至少 6 位，遗忘口令将无法解密云端密文"
+                                    } else {
+                                        "已就绪：Android / iOS / macOS 使用相同 PBKDF2-SHA256 + AES-256-GCM 格式互通"
+                                    }
+                                )
+                            },
+                            isError = e2eePassphrase.isNotEmpty() && e2eePassphrase.length < 6,
+                            singleLine = true,
+                            visualTransformation = if (showPassphrase) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showPassphrase = !showPassphrase }) {
+                                    Icon(
+                                        imageVector = if (showPassphrase) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "显示/隐藏口令"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }

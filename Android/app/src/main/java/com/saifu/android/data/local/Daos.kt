@@ -306,3 +306,96 @@ interface SyncTombstoneDao {
     @Query("DELETE FROM sync_tombstones")
     suspend fun deleteAll()
 }
+
+@Dao
+interface SavingsGoalDao {
+    @Query("SELECT * FROM savings_goals WHERE status != 'ARCHIVED' ORDER BY CASE status WHEN 'ACTIVE' THEN 0 ELSE 1 END, id ASC")
+    fun observeActive(): Flow<List<SavingsGoalEntity>>
+
+    @Query("SELECT * FROM savings_goals ORDER BY CASE status WHEN 'ACTIVE' THEN 0 WHEN 'COMPLETED' THEN 1 ELSE 2 END, id ASC")
+    fun observeAll(): Flow<List<SavingsGoalEntity>>
+
+    @Query("SELECT * FROM savings_goals ORDER BY id ASC")
+    suspend fun getAllOnce(): List<SavingsGoalEntity>
+
+    @Query("SELECT * FROM savings_goals WHERE id = :id")
+    suspend fun getById(id: Long): SavingsGoalEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: SavingsGoalEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<SavingsGoalEntity>)
+
+    @Query("DELETE FROM savings_goals WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM savings_goals")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface SavingsContributionDao {
+    @Query("SELECT * FROM savings_contributions ORDER BY occurredAtEpochMs DESC, id DESC")
+    fun observeAll(): Flow<List<SavingsContributionEntity>>
+
+    @Query("SELECT * FROM savings_contributions ORDER BY occurredAtEpochMs DESC, id DESC")
+    suspend fun getAllOnce(): List<SavingsContributionEntity>
+
+    @Query("SELECT * FROM savings_contributions WHERE id = :id")
+    suspend fun getById(id: Long): SavingsContributionEntity?
+
+    @Query("SELECT * FROM savings_contributions WHERE goalId = :goalId ORDER BY occurredAtEpochMs DESC, id DESC")
+    suspend fun getByGoalId(goalId: Long): List<SavingsContributionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: SavingsContributionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<SavingsContributionEntity>)
+
+    @Query("DELETE FROM savings_contributions WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM savings_contributions WHERE goalId = :goalId")
+    suspend fun deleteByGoalId(goalId: Long)
+
+    @Query("DELETE FROM savings_contributions")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface LedgerMemberDao {
+    @Query("SELECT * FROM ledger_members WHERE isArchived = 0 ORDER BY isOwner DESC, id ASC")
+    fun observeActive(): Flow<List<LedgerMemberEntity>>
+
+    @Query("SELECT * FROM ledger_members ORDER BY isArchived ASC, isOwner DESC, id ASC")
+    fun observeAll(): Flow<List<LedgerMemberEntity>>
+
+    @Query("SELECT * FROM ledger_members WHERE ledgerId = :ledgerId AND isArchived = 0 ORDER BY isOwner DESC, id ASC")
+    fun observeActiveForLedger(ledgerId: Long): Flow<List<LedgerMemberEntity>>
+
+    @Query("SELECT * FROM ledger_members WHERE ledgerId = :ledgerId ORDER BY isArchived ASC, isOwner DESC, id ASC")
+    fun observeAllForLedger(ledgerId: Long): Flow<List<LedgerMemberEntity>>
+
+    @Query("SELECT * FROM ledger_members ORDER BY id ASC")
+    suspend fun getAllOnce(): List<LedgerMemberEntity>
+
+    @Query("SELECT * FROM ledger_members WHERE id = :id")
+    suspend fun getById(id: Long): LedgerMemberEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: LedgerMemberEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entities: List<LedgerMemberEntity>)
+
+    @Query("UPDATE ledger_members SET isArchived = :archived, updatedAtEpochMs = :updatedAt WHERE id = :memberId")
+    suspend fun setArchived(memberId: Long, archived: Boolean, updatedAt: Long)
+
+    @Query("DELETE FROM ledger_members WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM ledger_members")
+    suspend fun deleteAll()
+}

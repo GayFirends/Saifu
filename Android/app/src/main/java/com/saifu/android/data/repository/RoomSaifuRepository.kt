@@ -12,8 +12,12 @@ import com.saifu.domain.model.CurrencyRate
 import com.saifu.domain.model.InstallmentPlan
 import com.saifu.domain.model.InstallmentStatus
 import com.saifu.domain.model.Ledger
+import com.saifu.domain.model.LedgerMember
 import com.saifu.domain.model.RecurringRule
 import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SavingsContribution
+import com.saifu.domain.model.SavingsGoal
+import com.saifu.domain.model.SavingsGoalStatus
 import com.saifu.domain.model.SyncEntityType
 import com.saifu.domain.model.SyncTombstone
 import com.saifu.domain.model.Tag
@@ -24,6 +28,7 @@ import com.saifu.domain.seed.DefaultSeedData
 import com.saifu.domain.usecase.BalanceDeltaCalculator
 import com.saifu.domain.usecase.InstallmentCalculator
 import com.saifu.domain.usecase.RecurringScheduleCalculator
+import com.saifu.domain.usecase.SavingsGoalCalculator
 import com.saifu.domain.usecase.SnapshotMerger
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -44,6 +49,9 @@ class RoomSaifuRepository(
     private val ledgerDao = db.ledgerDao()
     private val currencyRateDao = db.currencyRateDao()
     private val syncTombstoneDao = db.syncTombstoneDao()
+    private val savingsGoalDao = db.savingsGoalDao()
+    private val savingsContributionDao = db.savingsContributionDao()
+    private val ledgerMemberDao = db.ledgerMemberDao()
 
     override fun observeAccounts(includeArchived: Boolean): Flow<List<Account>> {
         val flow = if (includeArchived) accountDao.observeAll() else accountDao.observeActive()
@@ -67,6 +75,28 @@ class RoomSaifuRepository(
 
     override fun observeCurrencyRates(): Flow<List<CurrencyRate>> {
         return currencyRateDao.observeAll().map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeSavingsGoals(includeArchived: Boolean): Flow<List<SavingsGoal>> {
+        val flow = if (includeArchived) savingsGoalDao.observeAll() else savingsGoalDao.observeActive()
+        return flow.map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeSavingsContributions(): Flow<List<SavingsContribution>> {
+        return savingsContributionDao.observeAll().map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeLedgerMembers(
+        ledgerId: Long?,
+        includeArchived: Boolean
+    ): Flow<List<LedgerMember>> {
+        val flow = when {
+            ledgerId != null && includeArchived -> ledgerMemberDao.observeAllForLedger(ledgerId)
+            ledgerId != null -> ledgerMemberDao.observeActiveForLedger(ledgerId)
+            includeArchived -> ledgerMemberDao.observeAll()
+            else -> ledgerMemberDao.observeActive()
+        }
+        return flow.map { list -> list.map { it.toDomain() } }
     }
 
     override fun observeAllTransactions(): Flow<List<Transaction>> {
@@ -717,7 +747,10 @@ class RoomSaifuRepository(
                 installmentPlans = installmentPlanDao.getAllOnce().map { it.toDomain() },
                 ledgers = ledgerDao.getAllOnce().map { it.toDomain() },
                 currencyRates = currencyRateDao.getAllOnce().map { it.toDomain() },
-                tombstones = syncTombstoneDao.getAllOnce().mapNotNull { it.toDomain() }
+                tombstones = syncTombstoneDao.getAllOnce().mapNotNull { it.toDomain() },
+                savingsGoals = savingsGoalDao.getAllOnce().map { it.toDomain() },
+                savingsContributions = savingsContributionDao.getAllOnce().map { it.toDomain() },
+                ledgerMembers = ledgerMemberDao.getAllOnce().map { it.toDomain() }
             )
         }
     }
@@ -729,6 +762,9 @@ class RoomSaifuRepository(
             budgetDao.deleteAll()
             installmentPlanDao.deleteAll()
             recurringRuleDao.deleteAll()
+            savingsContributionDao.deleteAll()
+            savingsGoalDao.deleteAll()
+            ledgerMemberDao.deleteAll()
             tagDao.deleteAll()
             categoryDao.deleteAll()
             accountDao.deleteAll()
@@ -753,6 +789,15 @@ class RoomSaifuRepository(
             }
             if (snapshot.installmentPlans.isNotEmpty()) {
                 installmentPlanDao.insertAll(snapshot.installmentPlans.map { it.toEntity() })
+            }
+            if (snapshot.savingsGoals.isNotEmpty()) {
+                savingsGoalDao.insertAll(snapshot.savingsGoals.map { it.toEntity() })
+            }
+            if (snapshot.savingsContributions.isNotEmpty()) {
+                savingsContributionDao.insertAll(snapshot.savingsContributions.map { it.toEntity() })
+            }
+            if (snapshot.ledgerMembers.isNotEmpty()) {
+                ledgerMemberDao.insertAll(snapshot.ledgerMembers.map { it.toEntity() })
             }
             transactionDao.insertAll(snapshot.transactions.map { it.toEntity() })
             if (snapshot.tombstones.isNotEmpty()) {
@@ -787,6 +832,9 @@ class RoomSaifuRepository(
             budgetDao.deleteAll()
             installmentPlanDao.deleteAll()
             recurringRuleDao.deleteAll()
+            savingsContributionDao.deleteAll()
+            savingsGoalDao.deleteAll()
+            ledgerMemberDao.deleteAll()
             tagDao.deleteAll()
             categoryDao.deleteAll()
             accountDao.deleteAll()
@@ -819,6 +867,7 @@ class RoomSaifuRepository(
             budgetDao.insertAll(DefaultSeedData.demoBudgets(nowEpochMs).map { it.toEntity() })
             recurringRuleDao.insertAll(DefaultSeedData.demoRecurringRules(nowEpochMs).map { it.toEntity() })
             installmentPlanDao.insertAll(DefaultSeedData.demoInstallmentPlans(nowEpochMs).map { it.toEntity() })
+            savingsGoalDao.insertAll(DefaultSeedData.demoSavingsGoals(nowEpochMs).map { it.toEntity() })
         }
     }
 
@@ -829,6 +878,8 @@ class RoomSaifuRepository(
             budgetDao.deleteAll()
             installmentPlanDao.deleteAll()
             recurringRuleDao.deleteAll()
+            savingsContributionDao.deleteAll()
+            savingsGoalDao.deleteAll()
             accountDao.resetBalancesToInitial(now)
         }
     }
@@ -838,6 +889,11 @@ class RoomSaifuRepository(
         val prepared = ledger.copy(
             name = ledger.name.trim(),
             baseCurrencyCode = ledger.baseCurrencyCode.uppercase(),
+            sharedRoomCode = if (ledger.isShared) {
+                ledger.sharedRoomCode?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            },
             createdAtEpochMs = if (ledger.createdAtEpochMs == 0L) now else ledger.createdAtEpochMs,
             updatedAtEpochMs = now
         )
@@ -892,5 +948,134 @@ class RoomSaifuRepository(
             }
         }
         return importedCount
+    }
+
+    override suspend fun upsertSavingsGoal(goal: SavingsGoal): Long {
+        val err = SavingsGoalCalculator.validateGoal(goal)
+        require(err == null) { err ?: "存钱目标无效" }
+        val now = System.currentTimeMillis()
+        val prepared = goal.copy(
+            name = goal.name.trim(),
+            currencyCode = goal.currencyCode.trim().uppercase(),
+            targetDateIso = goal.targetDateIso?.trim()?.takeIf { it.isNotEmpty() },
+            createdAtEpochMs = if (goal.createdAtEpochMs == 0L) now else goal.createdAtEpochMs,
+            updatedAtEpochMs = now
+        )
+        return savingsGoalDao.insert(prepared.toEntity())
+    }
+
+    override suspend fun deleteSavingsGoal(goalId: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val contributions = savingsContributionDao.getByGoalId(goalId)
+            for (c in contributions) {
+                syncTombstoneDao.upsert(
+                    SyncTombstone(SyncEntityType.SAVINGS_CONTRIBUTION, c.id.toString(), now).toEntity()
+                )
+            }
+            savingsContributionDao.deleteByGoalId(goalId)
+            savingsGoalDao.deleteById(goalId)
+            syncTombstoneDao.upsert(
+                SyncTombstone(SyncEntityType.SAVINGS_GOAL, goalId.toString(), now).toEntity()
+            )
+        }
+    }
+
+    override suspend fun addSavingsContribution(contribution: SavingsContribution): Long {
+        require(contribution.amountCents != 0L) { "存入/取出金额不能为 0" }
+        val now = System.currentTimeMillis()
+        return db.withTransaction {
+            val goal = savingsGoalDao.getById(contribution.goalId)?.toDomain()
+                ?: throw IllegalArgumentException("存钱目标不存在")
+            val prepared = contribution.copy(
+                occurredAtEpochMs = if (contribution.occurredAtEpochMs == 0L) now else contribution.occurredAtEpochMs,
+                createdAtEpochMs = if (contribution.createdAtEpochMs == 0L) now else contribution.createdAtEpochMs,
+                updatedAtEpochMs = now
+            )
+            val id = savingsContributionDao.insert(prepared.toEntity())
+            if (goal.linkedAccountId == null) {
+                val newSaved = (goal.savedAmountCents + prepared.amountCents).coerceAtLeast(0L)
+                val newStatus = when {
+                    goal.status == SavingsGoalStatus.ARCHIVED -> SavingsGoalStatus.ARCHIVED
+                    newSaved >= goal.targetAmountCents -> SavingsGoalStatus.COMPLETED
+                    else -> SavingsGoalStatus.ACTIVE
+                }
+                savingsGoalDao.insert(
+                    goal.copy(
+                        savedAmountCents = newSaved,
+                        status = newStatus,
+                        updatedAtEpochMs = now
+                    ).toEntity()
+                )
+            }
+            id
+        }
+    }
+
+    override suspend fun deleteSavingsContribution(contributionId: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val existing = savingsContributionDao.getById(contributionId)?.toDomain() ?: return@withTransaction
+            savingsContributionDao.deleteById(contributionId)
+            syncTombstoneDao.upsert(
+                SyncTombstone(SyncEntityType.SAVINGS_CONTRIBUTION, contributionId.toString(), now).toEntity()
+            )
+            val goal = savingsGoalDao.getById(existing.goalId)?.toDomain()
+            if (goal != null && goal.linkedAccountId == null) {
+                val newSaved = (goal.savedAmountCents - existing.amountCents).coerceAtLeast(0L)
+                val newStatus = when {
+                    goal.status == SavingsGoalStatus.ARCHIVED -> SavingsGoalStatus.ARCHIVED
+                    newSaved >= goal.targetAmountCents -> SavingsGoalStatus.COMPLETED
+                    else -> SavingsGoalStatus.ACTIVE
+                }
+                savingsGoalDao.insert(
+                    goal.copy(
+                        savedAmountCents = newSaved,
+                        status = newStatus,
+                        updatedAtEpochMs = now
+                    ).toEntity()
+                )
+            }
+        }
+    }
+
+    override suspend fun upsertLedgerMember(member: LedgerMember): Long {
+        require(member.name.trim().isNotEmpty()) { "成员名称不能为空" }
+        val now = System.currentTimeMillis()
+        val prepared = member.copy(
+            name = member.name.trim(),
+            createdAtEpochMs = if (member.createdAtEpochMs == 0L) now else member.createdAtEpochMs,
+            updatedAtEpochMs = now
+        )
+        return ledgerMemberDao.insert(prepared.toEntity())
+    }
+
+    override suspend fun archiveLedgerMember(memberId: Long, archived: Boolean) {
+        ledgerMemberDao.setArchived(memberId, archived, System.currentTimeMillis())
+    }
+
+    override suspend fun deleteLedgerMember(memberId: Long) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            ledgerMemberDao.deleteById(memberId)
+            syncTombstoneDao.upsert(
+                SyncTombstone(SyncEntityType.LEDGER_MEMBER, memberId.toString(), now).toEntity()
+            )
+        }
+    }
+
+    override suspend fun upsertCurrencyRatesBatch(rates: List<CurrencyRate>) {
+        if (rates.isEmpty()) return
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            currencyRateDao.insertAll(
+                rates.map { r ->
+                    r.copy(
+                        currencyCode = r.currencyCode.trim().uppercase(),
+                        updatedAtEpochMs = if (r.updatedAtEpochMs == 0L) now else r.updatedAtEpochMs
+                    ).toEntity()
+                }
+            )
+        }
     }
 }

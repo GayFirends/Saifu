@@ -36,6 +36,11 @@ class SaifuApplication : Application() {
                 val m = container.themePreferences.dailyReminderMinute.first()
                 SaifuWorkScheduler.scheduleDailyReminder(this@SaifuApplication, true, h, m)
             }
+
+            val autoRefreshFx = container.themePreferences.autoRefreshExchangeRates.first()
+            if (autoRefreshFx) {
+                SaifuWorkScheduler.scheduleExchangeRateAutoRefresh(this@SaifuApplication, true)
+            }
         }
     }
 }

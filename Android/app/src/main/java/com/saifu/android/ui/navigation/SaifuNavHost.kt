@@ -34,6 +34,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.saifu.android.di.AppContainer
+import com.saifu.android.system.SaifuWorkScheduler
 import com.saifu.android.ui.screens.AddEditTransactionScreen
 import com.saifu.android.ui.screens.AssetsScreen
 import com.saifu.android.ui.screens.AutoBookkeepingScreen
@@ -47,12 +48,15 @@ import com.saifu.android.ui.screens.LedgerManagementScreen
 import com.saifu.android.ui.screens.LedgerScreen
 import com.saifu.android.ui.screens.RecurringTransactionsScreen
 import com.saifu.android.ui.screens.ReimbursementScreen
+import com.saifu.android.ui.screens.SavingsGoalsScreen
 import com.saifu.android.ui.screens.SearchScreen
 import com.saifu.android.ui.screens.SecurityAndRemindersScreen
 import com.saifu.android.ui.screens.SettingsScreen
+import com.saifu.android.ui.screens.SharedLedgerScreen
 import com.saifu.android.ui.screens.StatisticsScreen
 import com.saifu.android.ui.screens.TagManagementScreen
 import com.saifu.android.ui.screens.WebDavSyncScreen
+import com.saifu.android.ui.theme.SaifuI18n
 import com.saifu.android.ui.viewmodel.AddEditTransactionViewModel
 import com.saifu.android.ui.viewmodel.AssetsViewModel
 import com.saifu.android.ui.viewmodel.AutoBookkeepingViewModel
@@ -65,9 +69,11 @@ import com.saifu.android.ui.viewmodel.LedgerManagementViewModel
 import com.saifu.android.ui.viewmodel.LedgerViewModel
 import com.saifu.android.ui.viewmodel.RecurringTransactionsViewModel
 import com.saifu.android.ui.viewmodel.ReimbursementViewModel
+import com.saifu.android.ui.viewmodel.SavingsGoalsViewModel
 import com.saifu.android.ui.viewmodel.SearchViewModel
 import com.saifu.android.ui.viewmodel.SecurityAndRemindersViewModel
 import com.saifu.android.ui.viewmodel.SettingsViewModel
+import com.saifu.android.ui.viewmodel.SharedLedgerViewModel
 import com.saifu.android.ui.viewmodel.StatisticsViewModel
 import com.saifu.android.ui.viewmodel.TagManagementViewModel
 import com.saifu.android.ui.viewmodel.WebDavSyncViewModel
@@ -103,6 +109,12 @@ private object Routes {
 
     // Phase 4 routes
     const val AUTO_BOOKKEEPING = "auto_bookkeeping"
+
+    // Phase 5 routes
+    const val SAVINGS_GOALS = "savings_goals"
+    const val SHARED_LEDGER = "shared_ledger/{ledgerId}"
+
+    fun sharedLedger(ledgerId: Long): String = "shared_ledger/$ledgerId"
 
     fun budget(anchor: String? = null): String {
         return "budget?anchor=${anchor.orEmpty()}"
@@ -174,6 +186,7 @@ fun SaifuAppRoot(
         bottomBar = {
             if (showBottomBar) {
                 val saifuColors = LocalSaifuColors.current
+                val strings = SaifuI18n.strings
                 Column {
                     HorizontalDivider(color = saifuColors.cardBorder, thickness = 1.dp)
                     NavigationBar(
@@ -181,6 +194,13 @@ fun SaifuAppRoot(
                         tonalElevation = 0.dp
                     ) {
                         TopTabs.forEach { tab ->
+                            val tabLabel = when (tab.route) {
+                                Routes.LEDGER -> strings.tabLedger
+                                Routes.STATISTICS -> strings.tabStats
+                                Routes.ASSETS -> strings.tabAssets
+                                Routes.SETTINGS -> strings.tabSettings
+                                else -> tab.label
+                            }
                             NavigationBarItem(
                                 selected = currentRoute == tab.route,
                                 onClick = {
@@ -192,8 +212,8 @@ fun SaifuAppRoot(
                                         restoreState = true
                                     }
                                 },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                label = { Text(tab.label) },
+                                icon = { Icon(tab.icon, contentDescription = tabLabel) },
+                                label = { Text(tabLabel) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -251,7 +271,8 @@ fun SaifuAppRoot(
                         navController.navigate(Routes.addEdit(type = TransactionType.TRANSFER))
                     },
                     onOpenInstallments = { navController.navigate(Routes.INSTALLMENTS) },
-                    onOpenReimbursements = { navController.navigate(Routes.REIMBURSEMENTS) }
+                    onOpenReimbursements = { navController.navigate(Routes.REIMBURSEMENTS) },
+                    onOpenSavingsGoals = { navController.navigate(Routes.SAVINGS_GOALS) }
                 )
             }
 
@@ -271,6 +292,7 @@ fun SaifuAppRoot(
                     onOpenRecurring = { navController.navigate(Routes.RECURRING) },
                     onOpenReimbursements = { navController.navigate(Routes.REIMBURSEMENTS) },
                     onOpenInstallments = { navController.navigate(Routes.INSTALLMENTS) },
+                    onOpenSavingsGoals = { navController.navigate(Routes.SAVINGS_GOALS) },
                     onOpenSecurityAndReminders = { navController.navigate(Routes.SECURITY_REMINDERS) },
                     onOpenLedgers = { navController.navigate(Routes.LEDGERS) },
                     onOpenCurrencies = { navController.navigate(Routes.CURRENCIES) },
@@ -458,13 +480,24 @@ fun SaifuAppRoot(
                 )
                 LedgerManagementScreen(
                     viewModel = vm,
+                    onOpenSharedLedger = { ledgerId ->
+                        navController.navigate(Routes.sharedLedger(ledgerId))
+                    },
                     onBack = { navController.popBackStack() }
                 )
             }
 
             composable(Routes.CURRENCIES) {
                 val vm: CurrencyManagementViewModel = viewModel(
-                    factory = viewModelFactory { CurrencyManagementViewModel(container.repository) }
+                    factory = viewModelFactory {
+                        CurrencyManagementViewModel(
+                            repository = container.repository,
+                            preferences = container.themePreferences,
+                            onAutoRefreshScheduleChanged = { enabled ->
+                                SaifuWorkScheduler.scheduleExchangeRateAutoRefresh(container.appContext, enabled)
+                            }
+                        )
+                    }
                 )
                 CurrencyManagementScreen(
                     viewModel = vm,
@@ -520,6 +553,41 @@ fun SaifuAppRoot(
                     viewModel = vm,
                     onBack = { navController.popBackStack() },
                     onSuppressAutoLock = { container.appLockController.suppressNextAutoLock() }
+                )
+            }
+
+            // Phase 5 screens
+            composable(Routes.SAVINGS_GOALS) {
+                val vm: SavingsGoalsViewModel = viewModel(
+                    factory = viewModelFactory {
+                        SavingsGoalsViewModel(container.repository, container.themePreferences)
+                    }
+                )
+                SavingsGoalsScreen(
+                    viewModel = vm,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(
+                route = Routes.SHARED_LEDGER,
+                arguments = listOf(navArgument("ledgerId") { type = NavType.LongType })
+            ) { entry ->
+                val targetLedgerId = entry.arguments?.getLong("ledgerId") ?: Transaction.DEFAULT_LEDGER_ID
+                val vm: SharedLedgerViewModel = viewModel(
+                    key = "shared_ledger_$targetLedgerId",
+                    factory = viewModelFactory {
+                        SharedLedgerViewModel(
+                            ledgerId = targetLedgerId,
+                            repository = container.repository,
+                            preferences = container.themePreferences
+                        )
+                    }
+                )
+                SharedLedgerScreen(
+                    viewModel = vm,
+                    onOpenWebDavSettings = { navController.navigate(Routes.WEBDAV_SYNC) },
+                    onBack = { navController.popBackStack() }
                 )
             }
         }

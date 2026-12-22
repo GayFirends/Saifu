@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,11 +18,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -31,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -50,7 +55,12 @@ import com.saifu.android.ui.theme.LocalSaifuColors
 import com.saifu.android.ui.viewmodel.CurrencyManagementViewModel
 import com.saifu.domain.model.CurrencyRate
 import com.saifu.domain.util.CurrencyConverter
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val FX_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,6 +112,66 @@ fun CurrencyManagementScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item(key = "online_fx_card") {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.cardContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val lastRefreshText = state.lastRefreshEpochMs?.let { ms ->
+                            Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(FX_TIME_FMT)
+                        } ?: "尚未在线刷新（使用内置参考汇率）"
+                        Text("在线实时汇率", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "上次刷新：$lastRefreshText · 优先使用 ExchangeRate-API，失败时自动回退至 Frankfurter (ECB) 并在离线时保留本地汇率。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.subtleText
+                        )
+                        Button(
+                            onClick = { viewModel.refreshOnlineRates() },
+                            enabled = !state.isRefreshing,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (state.isRefreshing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Rounded.CloudSync, contentDescription = null)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (state.isRefreshing) "正在获取最新汇率..." else "立即在线刷新汇率")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("每日自动刷新汇率", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "联网状态下每天在后台静默更新汇率表",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.subtleText
+                                )
+                            }
+                            Switch(
+                                checked = state.autoRefreshEnabled,
+                                onCheckedChange = { viewModel.setAutoRefreshEnabled(it) }
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 Text(
                     text = "所有汇率均以人民币 (CNY) 为基准。点击币种可自定义汇率，右上角可恢复默认汇率。",

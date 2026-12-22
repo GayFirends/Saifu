@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
@@ -103,10 +104,14 @@ import com.saifu.android.ui.theme.parseHexColor
 import com.saifu.android.ui.viewmodel.AddEditTransactionViewModel
 import com.saifu.domain.model.Account
 import com.saifu.domain.model.AccountType
+import com.saifu.domain.model.LedgerMember
 import com.saifu.domain.model.ReceiptOcrResult
 import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SplitMethod
+import com.saifu.domain.model.TransactionSplit
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.usecase.ReceiptOcrParser
+import com.saifu.domain.usecase.SharedLedgerCalculator
 import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.MoneyFormatter
 import kotlinx.coroutines.launch
@@ -145,6 +150,7 @@ fun AddEditTransactionScreen(
     var showReimburseDialog by remember { mutableStateOf(false) }
     var showLinkedOffsetsSheet by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
+    var showSharedSplitSheet by remember { mutableStateOf(false) }
 
     // Phase 4.2: On-device ML Kit OCR & Voice/NLP Quick Capture state
     var showVoiceSheet by remember { mutableStateOf(initialQuickMode == "voice") }
@@ -714,6 +720,29 @@ fun AddEditTransactionScreen(
                                 }
                             )
                         }
+                        if (state.type == TransactionType.EXPENSE && state.isSharedLedger && state.ledgerMembers.isNotEmpty()) {
+                            item(key = "chip_shared_split") {
+                                val payerName = state.ledgerMembers.firstOrNull { it.id == state.paidByMemberId }?.name
+                                    ?: state.ledgerMembers.first().name
+                                val methodLabel = when (state.splitMethod ?: SplitMethod.EQUAL) {
+                                    SplitMethod.EQUAL -> "AA均摊"
+                                    SplitMethod.PERCENTAGE -> "按比例"
+                                    SplitMethod.EXACT -> "指定金额"
+                                }
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { showSharedSplitSheet = true },
+                                    label = { Text("$payerName 垫付 · $methodLabel") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.Group,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                )
+                            }
+                        }
                         if (state.type == TransactionType.EXPENSE) {
                             item(key = "chip_reimburse") {
                                 val isPending = state.reimbursementStatus == ReimbursementStatus.PENDING
@@ -1154,6 +1183,21 @@ fun AddEditTransactionScreen(
         )
     }
 
+    if (showSharedSplitSheet && state.isSharedLedger && state.ledgerMembers.isNotEmpty()) {
+        SharedSplitBottomSheet(
+            members = state.ledgerMembers,
+            totalCents = state.evaluatedCents ?: 0L,
+            initialPaidByMemberId = state.paidByMemberId ?: state.ledgerMembers.first().id,
+            initialMethod = state.splitMethod ?: SplitMethod.EQUAL,
+            initialSplits = state.splits,
+            onDismiss = { showSharedSplitSheet = false },
+            onConfirm = { payerId, method, splits ->
+                viewModel.setSharedSplits(payerId, method, splits)
+                showSharedSplitSheet = false
+            }
+        )
+    }
+
     if (showOcrSheet) {
         ReceiptOcrSheet(
             isScanning = isOcrScanning,
@@ -1361,6 +1405,233 @@ private fun TransferCard(
                 )
             } else {
                 Text("点击选择", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SharedSplitBottomSheet(
+    members: List<LedgerMember>,
+    totalCents: Long,
+    initialPaidByMemberId: Long,
+    initialMethod: SplitMethod,
+    initialSplits: List<TransactionSplit>,
+    onDismiss: () -> Unit,
+    onConfirm: (paidByMemberId: Long, method: SplitMethod, splits: List<TransactionSplit>) -> Unit
+) {
+    val colors = LocalSaifuColors.current
+    var payerId by remember { mutableStateOf(initialPaidByMemberId) }
+    var method by remember { mutableStateOf(initialMethod) }
+    var selectedParticipantIds by remember {
+        mutableStateOf(
+            initialSplits.map { it.memberId }.toSet().takeIf { it.isNotEmpty() }
+                ?: members.map { it.id }.toSet()
+        )
+    }
+    var ratioInputs by remember {
+        mutableStateOf(
+            members.associate { member ->
+                val existing = initialSplits.firstOrNull { it.memberId == member.id }?.shareRatio
+                val defaultPct = existing?.let { (it * 100.0).toInt().toString() }
+                    ?: (100 / members.size.coerceAtLeast(1)).toString()
+                member.id to defaultPct
+            }
+        )
+    }
+    var exactInputs by remember {
+        mutableStateOf(
+            members.associate { member ->
+                val existing = initialSplits.firstOrNull { it.memberId == member.id }?.amountCents
+                member.id to (existing?.let { MoneyFormatter.formatPlainYuan(it) } ?: "")
+            }
+        )
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("付款人与分摊方案", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (totalCents > 0L) {
+                Text(
+                    text = "当前账单金额：${MoneyFormatter.formatCents(totalCents)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.subtleText
+                )
+            }
+
+            Text("谁垫付的（付款人）", style = MaterialTheme.typography.labelMedium)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(members, key = { it.id }) { m ->
+                    FilterChip(
+                        selected = payerId == m.id,
+                        onClick = { payerId = m.id },
+                        label = { Text(m.name) }
+                    )
+                }
+            }
+
+            Text("分摊方式", style = MaterialTheme.typography.labelMedium)
+            val methodOptions = listOf(
+                SplitMethod.EQUAL to "AA 均摊",
+                SplitMethod.PERCENTAGE to "按比例 %",
+                SplitMethod.EXACT to "指定金额"
+            )
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                methodOptions.forEachIndexed { idx, (m, label) ->
+                    SegmentedButton(
+                        selected = method == m,
+                        onClick = { method = m; errorText = null },
+                        shape = SegmentedButtonDefaults.itemShape(idx, methodOptions.size),
+                        icon = {}
+                    ) { Text(label) }
+                }
+            }
+
+            when (method) {
+                SplitMethod.EQUAL -> {
+                    Text("参与均摊成员（可多选）", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(members, key = { it.id }) { m ->
+                            val picked = m.id in selectedParticipantIds
+                            FilterChip(
+                                selected = picked,
+                                onClick = {
+                                    selectedParticipantIds = if (picked && selectedParticipantIds.size > 1) {
+                                        selectedParticipantIds - m.id
+                                    } else {
+                                        selectedParticipantIds + m.id
+                                    }
+                                    errorText = null
+                                },
+                                label = { Text(m.name) }
+                            )
+                        }
+                    }
+                }
+                SplitMethod.PERCENTAGE -> {
+                    Text("输入各成员分摊比例（会自动归一化）", style = MaterialTheme.typography.labelMedium)
+                    members.forEach { m ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(m.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            OutlinedTextField(
+                                value = ratioInputs[m.id].orEmpty(),
+                                onValueChange = { v ->
+                                    ratioInputs = ratioInputs + (m.id to v)
+                                    errorText = null
+                                },
+                                suffix = { Text("%") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.width(120.dp)
+                            )
+                        }
+                    }
+                }
+                SplitMethod.EXACT -> {
+                    Text("输入各成员准确承担金额（元）", style = MaterialTheme.typography.labelMedium)
+                    members.forEach { m ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(m.name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            OutlinedTextField(
+                                value = exactInputs[m.id].orEmpty(),
+                                onValueChange = { v ->
+                                    exactInputs = exactInputs + (m.id to v)
+                                    errorText = null
+                                },
+                                placeholder = { Text("0.00") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.width(130.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (errorText != null) {
+                Text(errorText!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) { Text("取消") }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = {
+                    val effectiveTotal = totalCents.coerceAtLeast(0L)
+                    when (method) {
+                        SplitMethod.EQUAL -> {
+                            val ids = selectedParticipantIds.toList().ifEmpty { members.map { it.id } }
+                            val splits = if (effectiveTotal > 0L) {
+                                SharedLedgerCalculator.buildEqualSplits(effectiveTotal, ids)
+                            } else {
+                                ids.map { TransactionSplit(memberId = it, amountCents = 0L) }
+                            }
+                            onConfirm(payerId, SplitMethod.EQUAL, splits)
+                        }
+                        SplitMethod.PERCENTAGE -> {
+                            val weights = members.mapNotNull { m ->
+                                val pct = ratioInputs[m.id]?.toDoubleOrNull() ?: 0.0
+                                if (pct > 0.0) m.id to pct else null
+                            }.toMap()
+                            if (weights.isEmpty()) {
+                                errorText = "请至少为一名成员输入大于 0 的分摊比例"
+                            } else {
+                                val sum = weights.values.sum()
+                                val normalized = weights.mapValues { (_, v) -> v / sum }
+                                val splits = if (effectiveTotal > 0L) {
+                                    SharedLedgerCalculator.buildPercentageSplits(effectiveTotal, normalized)
+                                } else {
+                                    normalized.map { (id, r) -> TransactionSplit(memberId = id, amountCents = 0L, shareRatio = r) }
+                                }
+                                onConfirm(payerId, SplitMethod.PERCENTAGE, splits)
+                            }
+                        }
+                        SplitMethod.EXACT -> {
+                            val splits = members.mapNotNull { m ->
+                                val raw = exactInputs[m.id].orEmpty().trim()
+                                if (raw.isEmpty()) return@mapNotNull null
+                                val c = MoneyFormatter.parseYuanToCents(raw)
+                                if (c == null || c < 0L) {
+                                    errorText = "成员「${m.name}」的金额格式无效"
+                                    return@TextButton
+                                }
+                                if (c > 0L) TransactionSplit(memberId = m.id, amountCents = c) else null
+                            }
+                            if (splits.isEmpty()) {
+                                errorText = "请至少输入一名成员的分摊金额"
+                            } else if (effectiveTotal > 0L) {
+                                val err = SharedLedgerCalculator.validateSplits(effectiveTotal, splits)
+                                if (err != null) {
+                                    errorText = err
+                                } else {
+                                    onConfirm(payerId, SplitMethod.EXACT, splits)
+                                }
+                            } else {
+                                onConfirm(payerId, SplitMethod.EXACT, splits)
+                            }
+                        }
+                    }
+                }) {
+                    Text("应用分摊")
+                }
             }
         }
     }

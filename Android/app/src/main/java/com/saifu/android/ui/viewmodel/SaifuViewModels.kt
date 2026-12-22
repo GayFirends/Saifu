@@ -5,9 +5,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.saifu.domain.codec.CsvBackupCodec
 import com.saifu.domain.codec.JsonBackupCodec
+import com.saifu.domain.codec.SnapshotCryptoCodec
 import com.saifu.domain.model.Account
 import com.saifu.domain.model.AccountType
 import com.saifu.domain.model.AnnualHeatmapData
+import com.saifu.domain.model.AppLanguage
 import com.saifu.domain.model.Budget
 import com.saifu.domain.model.BudgetPeriod
 import com.saifu.domain.model.BudgetProgress
@@ -21,17 +23,21 @@ import com.saifu.domain.model.DayTransactionGroup
 import com.saifu.domain.model.InstallmentPlan
 import com.saifu.domain.model.InstallmentStatus
 import com.saifu.domain.model.Ledger
+import com.saifu.domain.model.LedgerMember
 import com.saifu.domain.model.LedgerSummary
 import com.saifu.domain.model.NetWorthPoint
 import com.saifu.domain.model.NetWorthSummary
 import com.saifu.domain.model.QuickParsedTransaction
 import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SavingsGoalStatus
 import com.saifu.domain.model.SearchFilter
+import com.saifu.domain.model.SplitMethod
 import com.saifu.domain.model.StatisticsReport
 import com.saifu.domain.model.Tag
 import com.saifu.domain.model.ThemeMode
 import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.TransactionDetail
+import com.saifu.domain.model.TransactionSplit
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.repository.SaifuPreferences
 import com.saifu.domain.repository.SaifuRepository
@@ -39,6 +45,7 @@ import com.saifu.domain.usecase.BalanceDeltaCalculator
 import com.saifu.domain.usecase.BudgetCycleCalculator
 import com.saifu.domain.usecase.CreditCardCalculator
 import com.saifu.domain.usecase.LedgerAnalytics
+import com.saifu.domain.usecase.SharedLedgerCalculator
 import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.ExpressionEvaluator
 import com.saifu.domain.util.MoneyFormatter
@@ -242,6 +249,11 @@ data class AddEditUiState(
     val installmentPlanId: Long? = null,
     val ledgerId: Long = Transaction.DEFAULT_LEDGER_ID,
     val currencyCode: String = "CNY",
+    val isSharedLedger: Boolean = false,
+    val ledgerMembers: List<LedgerMember> = emptyList(),
+    val paidByMemberId: Long? = null,
+    val splitMethod: SplitMethod? = null,
+    val splits: List<TransactionSplit> = emptyList(),
     val availableCurrencies: List<CurrencyRate> = emptyList(),
     val activeCategories: List<Category> = emptyList(),
     val activeAccounts: List<Account> = emptyList(),
@@ -350,6 +362,32 @@ class AddEditTransactionViewModel(
                 }
             }
 
+            // Phase 5: Observe shared ledger state & active members
+            launch {
+                combine(
+                    repository.observeLedgers(includeArchived = true),
+                    repository.observeLedgerMembers(ledgerId = null, includeArchived = false)
+                ) { ledgers, members ->
+                    ledgers to members
+                }.collect { (ledgers, allMembers) ->
+                    _uiState.update { state ->
+                        val ledger = ledgers.firstOrNull { it.id == state.ledgerId }
+                        val members = allMembers.filter { it.ledgerId == state.ledgerId }
+                            .sortedWith(compareByDescending<LedgerMember> { it.isOwner }.thenBy { it.id })
+                        val isShared = ledger?.isShared == true && members.isNotEmpty()
+                        val defaultPayer = state.paidByMemberId
+                            ?.takeIf { id -> members.any { it.id == id } }
+                            ?: if (isShared) members.firstOrNull()?.id else null
+                        state.copy(
+                            isSharedLedger = isShared,
+                            ledgerMembers = members,
+                            paidByMemberId = defaultPayer,
+                            splitMethod = if (isShared) (state.splitMethod ?: SplitMethod.EQUAL) else null
+                        )
+                    }
+                }
+            }
+
             if (editTransactionId != null) {
                 reloadExistingTransaction(editTransactionId)
             }
@@ -384,8 +422,30 @@ class AddEditTransactionViewModel(
                 installmentPlanId = existing.installmentPlanId,
                 ledgerId = existing.ledgerId,
                 currencyCode = existing.currencyCode,
+                paidByMemberId = existing.paidByMemberId,
+                splitMethod = existing.splitMethod,
+                splits = existing.splits,
                 linkedOffsets = offsets,
                 relatedOriginalTransaction = orig
+            )
+        }
+    }
+
+    fun selectPayerMember(memberId: Long?) {
+        _uiState.update { it.copy(paidByMemberId = memberId, errorMessage = null) }
+    }
+
+    fun setSharedSplits(
+        paidByMemberId: Long?,
+        splitMethod: SplitMethod?,
+        splits: List<TransactionSplit>
+    ) {
+        _uiState.update {
+            it.copy(
+                paidByMemberId = paidByMemberId,
+                splitMethod = splitMethod,
+                splits = splits,
+                errorMessage = null
             )
         }
     }
@@ -656,6 +716,46 @@ class AddEditTransactionViewModel(
             _uiState.update { it.copy(errorMessage = "请选择账户") }
             return
         }
+        val effectivePaidBy: Long?
+        val effectiveSplitMethod: SplitMethod?
+        val effectiveSplits: List<TransactionSplit>
+        if (state.isSharedLedger && state.type == TransactionType.EXPENSE && state.ledgerMembers.isNotEmpty()) {
+            effectivePaidBy = state.paidByMemberId ?: state.ledgerMembers.first().id
+            effectiveSplitMethod = state.splitMethod ?: SplitMethod.EQUAL
+            effectiveSplits = when (effectiveSplitMethod) {
+                SplitMethod.EQUAL -> {
+                    val participantIds = state.splits.map { it.memberId }.takeIf { it.isNotEmpty() }
+                        ?: state.ledgerMembers.map { it.id }
+                    SharedLedgerCalculator.buildEqualSplits(cents, participantIds)
+                }
+                SplitMethod.PERCENTAGE -> {
+                    val ratios = state.splits
+                        .filter { (it.shareRatio ?: 0.0) > 0.0 }
+                        .associate { it.memberId to (it.shareRatio ?: 0.0) }
+                    if (ratios.isNotEmpty()) {
+                        SharedLedgerCalculator.buildPercentageSplits(cents, ratios)
+                    } else {
+                        SharedLedgerCalculator.buildEqualSplits(cents, state.ledgerMembers.map { it.id })
+                    }
+                }
+                SplitMethod.EXACT -> {
+                    if (state.splits.isNotEmpty()) {
+                        val splitErr = SharedLedgerCalculator.validateSplits(cents, state.splits)
+                        if (splitErr != null) {
+                            _uiState.update { it.copy(errorMessage = splitErr) }
+                            return
+                        }
+                        state.splits
+                    } else {
+                        SharedLedgerCalculator.buildEqualSplits(cents, state.ledgerMembers.map { it.id })
+                    }
+                }
+            }
+        } else {
+            effectivePaidBy = state.paidByMemberId
+            effectiveSplitMethod = state.splitMethod
+            effectiveSplits = state.splits
+        }
         val tx = Transaction(
             id = state.transactionId ?: 0L,
             type = state.type,
@@ -678,7 +778,10 @@ class AddEditTransactionViewModel(
             recurringRuleId = state.recurringRuleId,
             installmentPlanId = state.installmentPlanId,
             ledgerId = state.ledgerId,
-            currencyCode = state.currencyCode
+            currencyCode = state.currencyCode,
+            paidByMemberId = effectivePaidBy,
+            splitMethod = effectiveSplitMethod,
+            splits = effectiveSplits
         )
         val validationError = BalanceDeltaCalculator.validateTransaction(tx)
         if (validationError != null) {
@@ -1314,7 +1417,8 @@ data class AssetsUiState(
     val archivedAccounts: List<Account> = emptyList(),
     val creditCardStatuses: Map<Long, CreditCardStatus> = emptyMap(),
     val activeInstallmentCount: Int = 0,
-    val pendingReimbursementCount: Int = 0
+    val pendingReimbursementCount: Int = 0,
+    val activeSavingsGoalCount: Int = 0
 )
 
 class AssetsViewModel(
@@ -1326,8 +1430,9 @@ class AssetsViewModel(
         repository.observeAccounts(includeArchived = true),
         repository.observeInstallmentPlans(),
         repository.observeAllTransactions(),
-        repository.observeCurrencyRates()
-    ) { accounts, plans, allTxs, rates ->
+        repository.observeCurrencyRates(),
+        repository.observeSavingsGoals(includeArchived = false)
+    ) { accounts, plans, allTxs, rates, savingsGoals ->
         val today = todayProvider()
         val active = accounts.filter { !it.isArchived }
         val archived = accounts.filter { it.isArchived }
@@ -1337,6 +1442,7 @@ class AssetsViewModel(
         }
         val activeInstCount = plans.count { it.status == InstallmentStatus.ACTIVE }
         val pendingReimbCount = LedgerAnalytics.summarizeReimbursements(allTxs).pendingCount
+        val activeGoalCount = savingsGoals.count { it.status == SavingsGoalStatus.ACTIVE }
         val rateMap = rates.associateBy { it.currencyCode }
         AssetsUiState(
             netWorth = BalanceDeltaCalculator.computeNetWorth(accounts, rates = rateMap),
@@ -1345,7 +1451,8 @@ class AssetsViewModel(
             archivedAccounts = archived,
             creditCardStatuses = statuses,
             activeInstallmentCount = activeInstCount,
-            pendingReimbursementCount = pendingReimbCount
+            pendingReimbursementCount = pendingReimbCount,
+            activeSavingsGoalCount = activeGoalCount
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AssetsUiState())
 
@@ -1659,11 +1766,18 @@ class SettingsViewModel(
     val themeMode: StateFlow<ThemeMode> = preferences.themeMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ThemeMode.SYSTEM)
 
+    val appLanguage: StateFlow<AppLanguage> = preferences.appLanguage
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppLanguage.SYSTEM)
+
     val budgetStartDay: StateFlow<Int> = preferences.budgetStartDay
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BudgetCycleCalculator.MIN_START_DAY)
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { preferences.setThemeMode(mode) }
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        viewModelScope.launch { preferences.setAppLanguage(language) }
     }
 
     fun setBudgetStartDay(day: Int) {
@@ -1680,15 +1794,25 @@ class SettingsViewModel(
         )
     }
 
-    suspend fun generateJsonBackup(): String {
+    suspend fun generateJsonBackup(e2eePassphrase: String? = null): String {
         val startDay = BudgetCycleCalculator.normalizeStartDay(preferences.budgetStartDay.first())
-        val snapshot = repository.createBackupSnapshot(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val snapshot = repository.createBackupSnapshot(now)
             .copy(budgetStartDay = startDay)
-        return JsonBackupCodec.encode(snapshot)
+        val secret = e2eePassphrase?.takeIf { it.isNotEmpty() }
+        return if (secret != null) {
+            SnapshotCryptoCodec.encryptSnapshot(snapshot, secret, now).getOrThrow()
+        } else {
+            JsonBackupCodec.encode(snapshot)
+        }
     }
 
-    suspend fun restoreJsonBackup(rawJson: String): Result<Int> {
-        val decoded = JsonBackupCodec.decode(rawJson)
+    fun isEncryptedBackupPayload(rawJson: String): Boolean {
+        return SnapshotCryptoCodec.isEncryptedEnvelope(rawJson)
+    }
+
+    suspend fun restoreJsonBackup(rawJson: String, e2eePassphrase: String? = null): Result<Int> {
+        val decoded = SnapshotCryptoCodec.decryptSnapshot(rawJson, e2eePassphrase)
         return decoded.mapCatching { snapshot ->
             repository.restoreBackupSnapshot(snapshot)
             preferences.setBudgetStartDay(snapshot.budgetStartDay)

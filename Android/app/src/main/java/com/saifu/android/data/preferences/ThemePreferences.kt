@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.saifu.domain.model.AppLanguage
 import com.saifu.domain.model.ThemeMode
 import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.WebDavConfig
@@ -38,6 +39,11 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
     private val webDavRemoteFolderKey = stringPreferencesKey("webdav_remote_folder")
     private val webDavLastSyncEpochMsKey = longPreferencesKey("webdav_last_sync_epoch_ms")
     private val webDavSyncAttachmentsKey = booleanPreferencesKey("webdav_sync_attachments")
+    private val webDavE2eeEnabledKey = booleanPreferencesKey("webdav_e2ee_enabled")
+    private val webDavE2eePassphraseKey = stringPreferencesKey("webdav_e2ee_passphrase")
+    private val appLanguageKey = stringPreferencesKey("app_language")
+    private val autoRefreshExchangeRatesKey = booleanPreferencesKey("auto_refresh_exchange_rates")
+    private val lastExchangeRateRefreshEpochMsKey = longPreferencesKey("last_exchange_rate_refresh_epoch_ms")
 
     override val themeMode: Flow<ThemeMode> = context.saifuPrefsDataStore.data.map { prefs ->
         val raw = prefs[themeKey] ?: ThemeMode.SYSTEM.name
@@ -83,8 +89,22 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
             password = prefs[webDavPasswordKey].orEmpty(),
             remoteFolder = prefs[webDavRemoteFolderKey]?.takeIf { it.isNotBlank() } ?: "/Saifu",
             lastSyncEpochMs = prefs[webDavLastSyncEpochMsKey],
-            syncAttachments = prefs[webDavSyncAttachmentsKey] ?: true
+            syncAttachments = prefs[webDavSyncAttachmentsKey] ?: true,
+            e2eeEnabled = prefs[webDavE2eeEnabledKey] ?: false,
+            e2eePassphrase = prefs[webDavE2eePassphraseKey].orEmpty()
         )
+    }
+
+    override val appLanguage: Flow<AppLanguage> = context.saifuPrefsDataStore.data.map { prefs ->
+        AppLanguage.fromCode(prefs[appLanguageKey])
+    }
+
+    override val autoRefreshExchangeRates: Flow<Boolean> = context.saifuPrefsDataStore.data.map { prefs ->
+        prefs[autoRefreshExchangeRatesKey] ?: false
+    }
+
+    override val lastExchangeRateRefreshEpochMs: Flow<Long?> = context.saifuPrefsDataStore.data.map { prefs ->
+        prefs[lastExchangeRateRefreshEpochMsKey]
     }
 
     override suspend fun setThemeMode(mode: ThemeMode) {
@@ -139,12 +159,32 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
             prefs[webDavPasswordKey] = config.password
             prefs[webDavRemoteFolderKey] = config.remoteFolder.trim().ifBlank { "/Saifu" }
             prefs[webDavSyncAttachmentsKey] = config.syncAttachments
+            prefs[webDavE2eeEnabledKey] = config.e2eeEnabled
+            prefs[webDavE2eePassphraseKey] = config.e2eePassphrase
         }
     }
 
     override suspend fun updateWebDavLastSync(epochMs: Long) {
         context.saifuPrefsDataStore.edit { prefs ->
             prefs[webDavLastSyncEpochMsKey] = epochMs
+        }
+    }
+
+    override suspend fun setAppLanguage(language: AppLanguage) {
+        context.saifuPrefsDataStore.edit { prefs ->
+            prefs[appLanguageKey] = language.code
+        }
+    }
+
+    override suspend fun setAutoRefreshExchangeRates(enabled: Boolean) {
+        context.saifuPrefsDataStore.edit { prefs ->
+            prefs[autoRefreshExchangeRatesKey] = enabled
+        }
+    }
+
+    override suspend fun updateLastExchangeRateRefresh(epochMs: Long) {
+        context.saifuPrefsDataStore.edit { prefs ->
+            prefs[lastExchangeRateRefreshEpochMsKey] = epochMs
         }
     }
 

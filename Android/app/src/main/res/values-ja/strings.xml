@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Saifu 家計簿</string>
+    <string name="shortcut_expense_short">支出を記録</string>
+    <string name="shortcut_expense_long">支出をすばやく記録</string>
+    <string name="shortcut_income_short">収入を記録</string>
+    <string name="shortcut_income_long">収入をすばやく記録</string>
+    <string name="shortcut_transfer_short">振替を記録</string>
+    <string name="shortcut_transfer_long">口座振替をすばやく記録</string>
+    <string name="widget_quick_add_desc">支出・収入・振替をワンタップで記録</string>
+</resources>

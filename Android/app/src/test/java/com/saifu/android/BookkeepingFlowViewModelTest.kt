@@ -10,10 +10,13 @@ import com.saifu.android.ui.viewmodel.LedgerManagementViewModel
 import com.saifu.android.ui.viewmodel.LedgerViewModel
 import com.saifu.android.ui.viewmodel.RecurringTransactionsViewModel
 import com.saifu.android.ui.viewmodel.ReimbursementViewModel
+import com.saifu.android.ui.viewmodel.SavingsGoalsViewModel
 import com.saifu.android.ui.viewmodel.SearchViewModel
 import com.saifu.android.ui.viewmodel.SecurityAndRemindersViewModel
 import com.saifu.android.ui.viewmodel.SettingsViewModel
+import com.saifu.android.ui.viewmodel.SharedLedgerViewModel
 import com.saifu.domain.model.Account
+import com.saifu.domain.model.AppLanguage
 import com.saifu.domain.model.BackupSnapshot
 import com.saifu.domain.model.Budget
 import com.saifu.domain.model.BudgetAlertLevel
@@ -22,12 +25,18 @@ import com.saifu.domain.model.CurrencyRate
 import com.saifu.domain.model.InstallmentPlan
 import com.saifu.domain.model.InstallmentStatus
 import com.saifu.domain.model.Ledger
+import com.saifu.domain.model.LedgerMember
 import com.saifu.domain.model.RecurrenceFrequency
 import com.saifu.domain.model.RecurringRule
 import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SavingsContribution
+import com.saifu.domain.model.SavingsGoal
+import com.saifu.domain.model.SavingsGoalStatus
+import com.saifu.domain.model.SplitMethod
 import com.saifu.domain.model.Tag
 import com.saifu.domain.model.ThemeMode
 import com.saifu.domain.model.Transaction
+import com.saifu.domain.model.TransactionSplit
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.model.WebDavConfig
 import com.saifu.domain.repository.SaifuPreferences
@@ -509,6 +518,166 @@ class BookkeepingFlowViewModelTest {
         assertNull(vm.uiState.value.pinHash)
         job.cancel()
     }
+
+    @Test
+    fun `phase5 savings goals viewmodel tracks manual contributions, rollback, and linked accounts`() = runTest {
+        fakeRepo.ensureDefaultSeedData(1_000L)
+        fakeRepo.upsertAccount(fakeRepo.getAccountById(1L)!!.copy(balanceCents = 800_000L, initialBalanceCents = 800_000L))
+
+        val vm = SavingsGoalsViewModel(
+            repository = fakeRepo,
+            preferences = fakePrefs,
+            todayProvider = { LocalDate.of(2026, 1, 15) }
+        )
+        val job = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        // Create manual goal
+        vm.saveGoal(
+            existing = null,
+            name = "日本旅行基金",
+            iconKey = "travel",
+            colorHex = "#0F766E",
+            targetAmountCents = 1_000_000L,
+            initialSavedCents = 200_000L,
+            currencyCode = "CNY",
+            linkedAccountId = null,
+            targetDateIso = "2026-11-15",
+            monthlyPlanCents = 100_000L,
+            note = "机票与酒店"
+        )
+        // Create account-linked goal
+        vm.saveGoal(
+            existing = null,
+            name = "应急备用金",
+            iconKey = "savings",
+            colorHex = "#0284C7",
+            targetAmountCents = 1_000_000L,
+            initialSavedCents = 0L,
+            currencyCode = "CNY",
+            linkedAccountId = 1L,
+            targetDateIso = null,
+            monthlyPlanCents = 0L,
+            note = ""
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, vm.uiState.value.activeGoals.size)
+        val manualGoal = vm.uiState.value.activeGoals.first { it.goal.name == "日本旅行基金" }
+        val linkedGoal = vm.uiState.value.activeGoals.first { it.goal.name == "应急备用金" }
+        assertEquals(200_000L, manualGoal.effectiveSavedCents)
+        assertEquals(800_000L, linkedGoal.effectiveSavedCents)
+        assertTrue(linkedGoal.isLinkedToAccount)
+
+        // Deposit 3000 yuan into manual goal
+        vm.recordContribution(manualGoal.goal.id, 300_000L, "年终奖存入")
+        advanceUntilIdle()
+        val afterDeposit = vm.uiState.value.activeGoals.first { it.goal.id == manualGoal.goal.id }
+        assertEquals(500_000L, afterDeposit.effectiveSavedCents)
+        assertEquals(0.5f, afterDeposit.progressRatio, 0.001f)
+
+        // Delete contribution rolls back saved amount
+        val contribId = vm.uiState.value.contributionsByGoalId[manualGoal.goal.id]!!.first().id
+        vm.deleteContribution(contribId)
+        advanceUntilIdle()
+        val afterRollback = vm.uiState.value.activeGoals.first { it.goal.id == manualGoal.goal.id }
+        assertEquals(200_000L, afterRollback.effectiveSavedCents)
+        job.cancel()
+    }
+
+    @Test
+    fun `phase5 shared ledger AA split and one-tap settlement zeroes member balances`() = runTest {
+        fakeRepo.ensureDefaultSeedData(1_000L)
+        val sharedLedgerId = fakeRepo.upsertLedger(
+            Ledger(
+                name = "家庭共享账本",
+                baseCurrencyCode = "CNY",
+                isShared = true,
+                sharedRoomCode = "family-demo"
+            )
+        )
+        fakePrefs.setActiveLedgerId(sharedLedgerId)
+
+        val sharedVm = SharedLedgerViewModel(sharedLedgerId, fakeRepo, fakePrefs)
+        val job = backgroundScope.launch { sharedVm.uiState.collect {} }
+        advanceUntilIdle()
+
+        sharedVm.addOrUpdateMember(null, "Alice", "#0F766E", isOwner = true)
+        sharedVm.addOrUpdateMember(null, "Bob", "#2563EB", isOwner = false)
+        advanceUntilIdle()
+        assertEquals(2, sharedVm.uiState.value.activeMembers.size)
+        val alice = sharedVm.uiState.value.activeMembers.first { it.name == "Alice" }
+        val bob = sharedVm.uiState.value.activeMembers.first { it.name == "Bob" }
+
+        // Save an equal-split shared expense via AddEditTransactionViewModel
+        val addVm = AddEditTransactionViewModel(
+            repository = fakeRepo,
+            editTransactionId = null,
+            presetType = TransactionType.EXPENSE,
+            presetDateEpochMs = null,
+            activeLedgerId = sharedLedgerId
+        )
+        advanceUntilIdle()
+        assertTrue(addVm.uiState.value.isSharedLedger)
+        addVm.onDigit('2')
+        addVm.onDigit('0')
+        addVm.onDigit('0')
+        addVm.setSharedSplits(
+            paidByMemberId = alice.id,
+            splitMethod = SplitMethod.EQUAL,
+            splits = listOf(TransactionSplit(alice.id, 0L), TransactionSplit(bob.id, 0L))
+        )
+        var saved = false
+        addVm.save(continueAdding = false) { saved = true }
+        advanceUntilIdle()
+        assertTrue(saved)
+
+        // Bob owes Alice 100.00 (10_000 cents)
+        assertEquals(1, sharedVm.uiState.value.settlements.size)
+        val transfer = sharedVm.uiState.value.settlements.first()
+        assertEquals(bob.id, transfer.fromMember.id)
+        assertEquals(alice.id, transfer.toMember.id)
+        assertEquals(10_000L, transfer.amountCents)
+
+        // One-tap settlement zeroes out settlements
+        sharedVm.recordSettlement(transfer)
+        advanceUntilIdle()
+        assertTrue(sharedVm.uiState.value.settlements.isEmpty())
+        assertTrue(sharedVm.uiState.value.balances.all { it.netBalanceCents == 0L })
+        job.cancel()
+    }
+
+    @Test
+    fun `phase5 settings viewmodel supports E2EE json backup round-trip and language switch`() = runTest {
+        fakeRepo.ensureDefaultSeedData(1_000L)
+        fakeRepo.upsertSavingsGoal(
+            SavingsGoal(name = "买车基金", targetAmountCents = 10_000_000L, savedAmountCents = 250_000L)
+        )
+        val settingsVm = SettingsViewModel(fakeRepo, fakePrefs)
+        val langJob = backgroundScope.launch { settingsVm.appLanguage.collect {} }
+        advanceUntilIdle()
+
+        settingsVm.setAppLanguage(AppLanguage.JA)
+        advanceUntilIdle()
+        assertEquals(AppLanguage.JA, settingsVm.appLanguage.value)
+
+        // Export encrypted backup
+        val encrypted = settingsVm.generateJsonBackup("my-strong-passphrase")
+        assertTrue(settingsVm.isEncryptedBackupPayload(encrypted))
+        assertFalse(encrypted.contains("买车基金"))
+
+        // Wrong passphrase fails
+        val wrongResult = settingsVm.restoreJsonBackup(encrypted, "wrong-passphrase")
+        assertTrue(wrongResult.isFailure)
+
+        // Clear local goals and restore with correct passphrase
+        fakeRepo.savingsGoals.value = emptyList()
+        val okResult = settingsVm.restoreJsonBackup(encrypted, "my-strong-passphrase")
+        assertTrue(okResult.isSuccess)
+        assertEquals(1, fakeRepo.savingsGoals.value.size)
+        assertEquals("买车基金", fakeRepo.savingsGoals.value.first().name)
+        langJob.cancel()
+    }
 }
 
 private class FakeSaifuRepository : SaifuRepository {
@@ -519,6 +688,9 @@ private class FakeSaifuRepository : SaifuRepository {
     val budgets = MutableStateFlow<List<Budget>>(emptyList())
     val recurringRules = MutableStateFlow<List<RecurringRule>>(emptyList())
     val installmentPlans = MutableStateFlow<List<InstallmentPlan>>(emptyList())
+    val savingsGoals = MutableStateFlow<List<SavingsGoal>>(emptyList())
+    val savingsContributions = MutableStateFlow<List<SavingsContribution>>(emptyList())
+    val ledgerMembers = MutableStateFlow<List<LedgerMember>>(emptyList())
     private var nextId = 1000L
 
     override fun observeAccounts(includeArchived: Boolean): Flow<List<Account>> =
@@ -899,6 +1071,9 @@ private class FakeSaifuRepository : SaifuRepository {
         installmentPlans = installmentPlans.value,
         ledgers = ledgers.value,
         currencyRates = currencyRates.value,
+        savingsGoals = savingsGoals.value,
+        savingsContributions = savingsContributions.value,
+        ledgerMembers = ledgerMembers.value,
         transactions = transactions.value
     )
 
@@ -911,6 +1086,9 @@ private class FakeSaifuRepository : SaifuRepository {
         installmentPlans.value = snapshot.installmentPlans
         ledgers.value = snapshot.ledgers.ifEmpty { DefaultSeedData.defaultLedgers(0L) }
         currencyRates.value = snapshot.currencyRates.ifEmpty { CurrencyConverter.defaultCurrencies() }
+        savingsGoals.value = snapshot.savingsGoals
+        savingsContributions.value = snapshot.savingsContributions
+        ledgerMembers.value = snapshot.ledgerMembers
         transactions.value = snapshot.transactions
     }
 
@@ -972,6 +1150,94 @@ private class FakeSaifuRepository : SaifuRepository {
         budgets.value = emptyList()
         recurringRules.value = emptyList()
         installmentPlans.value = emptyList()
+        savingsGoals.value = emptyList()
+        savingsContributions.value = emptyList()
+    }
+
+    override fun observeSavingsGoals(includeArchived: Boolean): Flow<List<SavingsGoal>> =
+        savingsGoals.map { list ->
+            if (includeArchived) list else list.filter { it.status != SavingsGoalStatus.ARCHIVED }
+        }
+
+    override fun observeSavingsContributions(): Flow<List<SavingsContribution>> = savingsContributions
+
+    override fun observeLedgerMembers(ledgerId: Long?, includeArchived: Boolean): Flow<List<LedgerMember>> =
+        ledgerMembers.map { list ->
+            list.filter { member ->
+                (ledgerId == null || member.ledgerId == ledgerId) &&
+                    (includeArchived || !member.isArchived)
+            }
+        }
+
+    override suspend fun upsertSavingsGoal(goal: SavingsGoal): Long {
+        val id = if (goal.id == 0L) ++nextId else goal.id
+        val saved = goal.copy(id = id)
+        val exists = savingsGoals.value.any { it.id == id }
+        savingsGoals.value = if (exists) savingsGoals.value.map { if (it.id == id) saved else it } else savingsGoals.value + saved
+        return id
+    }
+
+    override suspend fun deleteSavingsGoal(goalId: Long) {
+        savingsGoals.value = savingsGoals.value.filterNot { it.id == goalId }
+        savingsContributions.value = savingsContributions.value.filterNot { it.goalId == goalId }
+    }
+
+    override suspend fun addSavingsContribution(contribution: SavingsContribution): Long {
+        val id = if (contribution.id == 0L) ++nextId else contribution.id
+        val saved = contribution.copy(id = id)
+        savingsContributions.value = savingsContributions.value + saved
+        savingsGoals.value = savingsGoals.value.map { goal ->
+            if (goal.id == saved.goalId && goal.linkedAccountId == null) {
+                val nextSaved = (goal.savedAmountCents + saved.amountCents).coerceAtLeast(0L)
+                val nextStatus = when {
+                    goal.status == SavingsGoalStatus.ARCHIVED -> SavingsGoalStatus.ARCHIVED
+                    nextSaved >= goal.targetAmountCents && goal.targetAmountCents > 0L -> SavingsGoalStatus.COMPLETED
+                    else -> SavingsGoalStatus.ACTIVE
+                }
+                goal.copy(savedAmountCents = nextSaved, status = nextStatus)
+            } else goal
+        }
+        return id
+    }
+
+    override suspend fun deleteSavingsContribution(contributionId: Long) {
+        val target = savingsContributions.value.firstOrNull { it.id == contributionId } ?: return
+        savingsContributions.value = savingsContributions.value.filterNot { it.id == contributionId }
+        savingsGoals.value = savingsGoals.value.map { goal ->
+            if (goal.id == target.goalId && goal.linkedAccountId == null) {
+                val nextSaved = (goal.savedAmountCents - target.amountCents).coerceAtLeast(0L)
+                val nextStatus = if (goal.status == SavingsGoalStatus.ARCHIVED) {
+                    SavingsGoalStatus.ARCHIVED
+                } else if (nextSaved >= goal.targetAmountCents && goal.targetAmountCents > 0L) {
+                    SavingsGoalStatus.COMPLETED
+                } else {
+                    SavingsGoalStatus.ACTIVE
+                }
+                goal.copy(savedAmountCents = nextSaved, status = nextStatus)
+            } else goal
+        }
+    }
+
+    override suspend fun upsertLedgerMember(member: LedgerMember): Long {
+        val id = if (member.id == 0L) ++nextId else member.id
+        val saved = member.copy(id = id)
+        val exists = ledgerMembers.value.any { it.id == id }
+        ledgerMembers.value = if (exists) ledgerMembers.value.map { if (it.id == id) saved else it } else ledgerMembers.value + saved
+        return id
+    }
+
+    override suspend fun archiveLedgerMember(memberId: Long, archived: Boolean) {
+        ledgerMembers.value = ledgerMembers.value.map { if (it.id == memberId) it.copy(isArchived = archived) else it }
+    }
+
+    override suspend fun deleteLedgerMember(memberId: Long) {
+        ledgerMembers.value = ledgerMembers.value.filterNot { it.id == memberId }
+    }
+
+    override suspend fun upsertCurrencyRatesBatch(rates: List<CurrencyRate>) {
+        for (rate in rates) {
+            upsertCurrencyRate(rate)
+        }
     }
 }
 
@@ -986,6 +1252,9 @@ private class FakeSaifuPreferences : SaifuPreferences {
     private val _biometricUnlockEnabled = MutableStateFlow(false)
     private val _activeLedgerId = MutableStateFlow(Transaction.DEFAULT_LEDGER_ID)
     private val _webDavConfig = MutableStateFlow(WebDavConfig())
+    private val _appLanguage = MutableStateFlow(AppLanguage.SYSTEM)
+    private val _autoRefreshExchangeRates = MutableStateFlow(false)
+    private val _lastExchangeRateRefreshEpochMs = MutableStateFlow<Long?>(null)
 
     override val themeMode: Flow<ThemeMode> = _themeMode
     override val budgetStartDay: Flow<Int> = _budgetStartDay
@@ -997,6 +1266,9 @@ private class FakeSaifuPreferences : SaifuPreferences {
     override val biometricUnlockEnabled: Flow<Boolean> = _biometricUnlockEnabled
     override val activeLedgerId: Flow<Long> = _activeLedgerId
     override val webDavConfig: Flow<WebDavConfig> = _webDavConfig
+    override val appLanguage: Flow<AppLanguage> = _appLanguage
+    override val autoRefreshExchangeRates: Flow<Boolean> = _autoRefreshExchangeRates
+    override val lastExchangeRateRefreshEpochMs: Flow<Long?> = _lastExchangeRateRefreshEpochMs
 
     override suspend fun setThemeMode(mode: ThemeMode) {
         _themeMode.value = mode
@@ -1031,5 +1303,17 @@ private class FakeSaifuPreferences : SaifuPreferences {
 
     override suspend fun updateWebDavLastSync(epochMs: Long) {
         _webDavConfig.value = _webDavConfig.value.copy(lastSyncEpochMs = epochMs)
+    }
+
+    override suspend fun setAppLanguage(language: AppLanguage) {
+        _appLanguage.value = language
+    }
+
+    override suspend fun setAutoRefreshExchangeRates(enabled: Boolean) {
+        _autoRefreshExchangeRates.value = enabled
+    }
+
+    override suspend fun updateLastExchangeRateRefresh(epochMs: Long) {
+        _lastExchangeRateRefreshEpochMs.value = epochMs
     }
 }

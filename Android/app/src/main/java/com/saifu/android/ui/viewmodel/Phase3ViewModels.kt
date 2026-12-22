@@ -4,9 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.saifu.android.system.AttachmentStorage
 import com.saifu.android.system.CsvTemplateStore
+import com.saifu.android.system.ExchangeRateSyncClient
 import com.saifu.android.system.WebDavSyncClient
 import com.saifu.domain.codec.BillImportParser
 import com.saifu.domain.codec.JsonBackupCodec
+import com.saifu.domain.codec.SnapshotCryptoCodec
 import com.saifu.domain.model.Account
 import com.saifu.domain.model.BillParseResult
 import com.saifu.domain.model.Category
@@ -83,6 +85,8 @@ class LedgerManagementViewModel(
         iconKey: String,
         colorHex: String,
         baseCurrencyCode: String,
+        isShared: Boolean = existing?.isShared ?: false,
+        sharedRoomCode: String? = existing?.sharedRoomCode,
         onDone: () -> Unit = {}
     ) {
         val trimmed = name.trim()
@@ -90,13 +94,21 @@ class LedgerManagementViewModel(
             messageFlow.value = "请输入账本名称"
             return
         }
+        val normalizedRoomCode = if (isShared) {
+            sharedRoomCode?.trim()?.takeIf { it.isNotEmpty() }
+                ?: SharedLedgerViewModel.generateDefaultRoomCode(existing?.id ?: (uiState.value.activeLedgers.size + 1L))
+        } else {
+            null
+        }
         viewModelScope.launch {
             val ledger = if (existing != null) {
                 existing.copy(
                     name = trimmed,
                     iconKey = iconKey,
                     colorHex = colorHex,
-                    baseCurrencyCode = baseCurrencyCode.uppercase()
+                    baseCurrencyCode = baseCurrencyCode.uppercase(),
+                    isShared = isShared,
+                    sharedRoomCode = normalizedRoomCode
                 )
             } else {
                 Ledger(
@@ -104,10 +116,26 @@ class LedgerManagementViewModel(
                     iconKey = iconKey,
                     colorHex = colorHex,
                     baseCurrencyCode = baseCurrencyCode.uppercase(),
+                    isShared = isShared,
+                    sharedRoomCode = normalizedRoomCode,
                     sortOrder = uiState.value.activeLedgers.size + 1
                 )
             }
-            repository.upsertLedger(ledger)
+            val savedId = repository.upsertLedger(ledger)
+            if (isShared && existing == null) {
+                // Seed owner member automatically so AA split is immediately usable
+                val existingMembers = repository.observeLedgerMembers(savedId, includeArchived = true).first()
+                if (existingMembers.isEmpty()) {
+                    repository.upsertLedgerMember(
+                        com.saifu.domain.model.LedgerMember(
+                            ledgerId = savedId,
+                            name = "我",
+                            avatarColorHex = colorHex,
+                            isOwner = true
+                        )
+                    )
+                }
+            }
             messageFlow.value = if (existing == null) "已创建账本「$trimmed」" else "已更新账本「$trimmed」"
             onDone()
         }
@@ -129,32 +157,84 @@ class LedgerManagementViewModel(
 }
 
 // ---------------------------------------------------------------------------
-// 15. Multi-Currency & Exchange Rates ViewModel (Phase 3)
+// 15. Multi-Currency & Exchange Rates ViewModel (Phase 3 + Phase 5 Online FX)
 // ---------------------------------------------------------------------------
 
 data class CurrencyManagementUiState(
     val rates: List<CurrencyRate> = emptyList(),
+    val autoRefreshEnabled: Boolean = false,
+    val lastRefreshEpochMs: Long? = null,
+    val isRefreshing: Boolean = false,
     val message: String? = null
 )
 
 class CurrencyManagementViewModel(
-    private val repository: SaifuRepository
+    private val repository: SaifuRepository,
+    private val preferences: SaifuPreferences? = null,
+    private val onAutoRefreshScheduleChanged: (Boolean) -> Unit = {}
 ) : ViewModel() {
 
+    private val isRefreshingFlow = MutableStateFlow(false)
     private val messageFlow = MutableStateFlow<String?>(null)
+
+    private val refreshPrefsFlow = combine(
+        preferences?.autoRefreshExchangeRates ?: MutableStateFlow(false),
+        preferences?.lastExchangeRateRefreshEpochMs ?: MutableStateFlow(null),
+        isRefreshingFlow
+    ) { autoRefresh, lastRefresh, refreshing ->
+        Triple(autoRefresh, lastRefresh, refreshing)
+    }
 
     val uiState: StateFlow<CurrencyManagementUiState> = combine(
         repository.observeCurrencyRates(),
+        refreshPrefsFlow,
         messageFlow
-    ) { rates, msg ->
+    ) { rates, (autoRefresh, lastRefresh, refreshing), msg ->
         CurrencyManagementUiState(
             rates = rates.ifEmpty { CurrencyConverter.defaultCurrencies() },
+            autoRefreshEnabled = autoRefresh,
+            lastRefreshEpochMs = lastRefresh,
+            isRefreshing = refreshing,
             message = msg
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CurrencyManagementUiState())
 
     fun clearMessage() {
         messageFlow.value = null
+    }
+
+    fun setAutoRefreshEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences?.setAutoRefreshExchangeRates(enabled)
+            onAutoRefreshScheduleChanged(enabled)
+            messageFlow.value = if (enabled) "已开启每日自动刷新在线汇率" else "已关闭每日自动刷新汇率"
+        }
+    }
+
+    fun refreshOnlineRates() {
+        val prefs = preferences
+        if (isRefreshingFlow.value) return
+        viewModelScope.launch {
+            isRefreshingFlow.value = true
+            try {
+                val result = if (prefs != null) {
+                    ExchangeRateSyncClient.fetchAndPersist(repository, prefs)
+                } else {
+                    Result.failure(IllegalStateException("偏好设置未初始化"))
+                }
+                messageFlow.value = result.fold(
+                    onSuccess = { res ->
+                        val dateSuffix = res.sourceDate?.let { "（数据日期 $it）" }.orEmpty()
+                        "已通过 ${res.providerName} 刷新 ${res.updatedCount} 种汇率$dateSuffix"
+                    },
+                    onFailure = { e ->
+                        "在线刷新失败（已保留本地离线汇率）：${e.message ?: "网络不可用"}"
+                    }
+                )
+            } finally {
+                isRefreshingFlow.value = false
+            }
+        }
     }
 
     fun saveRate(code: String, displayName: String, symbol: String, rateToCny: Double, onDone: () -> Unit = {}) {
@@ -578,11 +658,12 @@ class WebDavSyncViewModel(
             )
             statusFlow.value = result.fold(
                 onSuccess = { report ->
+                    val e2eeTag = if (report.encrypted) " · E2EE 已加密" else ""
                     val detail = if (report.remoteCreatedFresh) {
-                        "已首次同步至云端（${report.mergedTransactionCount} 笔流水，上传附件 ${report.uploadedAttachments} 张）"
+                        "已首次同步至云端（Schema v5$e2eeTag，${report.mergedTransactionCount} 笔流水，上传附件 ${report.uploadedAttachments} 张）"
                     } else {
                         val s = report.mergeSummary
-                        "双向合并同步完成：共 ${report.mergedTransactionCount} 笔流水（新增 ${s.addedFromRemoteCount}、更新 ${s.updatedFromRemoteCount}、删除 ${s.deletedByTombstoneCount}），附件 ↑${report.uploadedAttachments} / ↓${report.downloadedAttachments}"
+                        "双向合并同步完成（Schema v5$e2eeTag）：共 ${report.mergedTransactionCount} 笔流水（新增 ${s.addedFromRemoteCount}、更新 ${s.updatedFromRemoteCount}、删除 ${s.deletedByTombstoneCount}），附件 ↑${report.uploadedAttachments} / ↓${report.downloadedAttachments}"
                     }
                     detail to false
                 },
@@ -612,12 +693,13 @@ class WebDavSyncViewModel(
                         }
                     }
                 }
-                val rawJson = JsonBackupCodec.encode(snapshot)
+                val rawJson = WebDavSyncClient.encodeSnapshotForUpload(snapshot, config, now).getOrThrow()
                 val uploadResult = WebDavSyncClient.uploadBackupJson(config, rawJson)
                 uploadResult.fold(
                     onSuccess = {
                         preferences.updateWebDavLastSync(now)
-                        statusFlow.value = "已强制推送至云端（Schema v4，${snapshot.transactions.size} 笔流水，新上传附件 $uploadedAttachments 张）" to false
+                        val e2eeTag = if (config.isE2eeReady) " · E2EE 已加密" else ""
+                        statusFlow.value = "已强制推送至云端（Schema v5$e2eeTag，${snapshot.transactions.size} 笔流水，新上传附件 $uploadedAttachments 张）" to false
                     },
                     onFailure = { e ->
                         statusFlow.value = (e.message ?: "上传失败") to true
@@ -638,7 +720,8 @@ class WebDavSyncViewModel(
             val downloadResult = WebDavSyncClient.downloadBackupJson(config)
             downloadResult.fold(
                 onSuccess = { rawJson ->
-                    val decoded = JsonBackupCodec.decode(rawJson)
+                    val wasEncrypted = SnapshotCryptoCodec.isEncryptedEnvelope(rawJson)
+                    val decoded = WebDavSyncClient.decodeDownloadedSnapshot(rawJson, config)
                     decoded.fold(
                         onSuccess = { snapshot ->
                             var downloadedAttachments = 0
@@ -660,7 +743,8 @@ class WebDavSyncViewModel(
                             repository.restoreBackupSnapshot(snapshot)
                             preferences.setBudgetStartDay(snapshot.budgetStartDay)
                             preferences.updateWebDavLastSync(System.currentTimeMillis())
-                            statusFlow.value = "已从云端覆盖恢复（${snapshot.transactions.size} 笔流水，Schema v${snapshot.schemaVersion}，下载附件 $downloadedAttachments 张）" to false
+                            val e2eeTag = if (wasEncrypted) " · E2EE 已解密" else ""
+                            statusFlow.value = "已从云端覆盖恢复（${snapshot.transactions.size} 笔流水，Schema v${snapshot.schemaVersion}$e2eeTag，下载附件 $downloadedAttachments 张）" to false
                         },
                         onFailure = { e ->
                             statusFlow.value = "云端备份解析失败：${e.message}" to true

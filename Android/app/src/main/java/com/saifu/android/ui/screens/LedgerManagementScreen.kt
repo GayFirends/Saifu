@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -38,6 +39,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -77,6 +80,7 @@ private fun parseColorHex(hex: String): Color =
 @Composable
 fun LedgerManagementScreen(
     viewModel: LedgerManagementViewModel,
+    onOpenSharedLedger: (Long) -> Unit = {},
     onBack: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -134,6 +138,7 @@ fun LedgerManagementScreen(
                     txCount = txCount,
                     isSelected = isSelected,
                     onSelect = { viewModel.selectLedger(ledger.id) },
+                    onOpenShared = { onOpenSharedLedger(ledger.id) },
                     onEdit = { editingLedger = ledger },
                     onToggleArchive = { viewModel.setArchived(ledger.id, true) }
                 )
@@ -155,6 +160,7 @@ fun LedgerManagementScreen(
                         txCount = txCount,
                         isSelected = false,
                         onSelect = {},
+                        onOpenShared = { onOpenSharedLedger(ledger.id) },
                         onEdit = { editingLedger = ledger },
                         onToggleArchive = { viewModel.setArchived(ledger.id, false) }
                     )
@@ -167,13 +173,15 @@ fun LedgerManagementScreen(
         LedgerEditorDialog(
             initial = null,
             onDismiss = { showCreateDialog = false },
-            onConfirm = { name, currency, colorHex ->
+            onConfirm = { name, currency, colorHex, isShared, roomCode ->
                 viewModel.saveLedger(
                     existing = null,
                     name = name,
                     iconKey = "book",
                     colorHex = colorHex,
-                    baseCurrencyCode = currency
+                    baseCurrencyCode = currency,
+                    isShared = isShared,
+                    sharedRoomCode = roomCode
                 ) { showCreateDialog = false }
             }
         )
@@ -183,13 +191,15 @@ fun LedgerManagementScreen(
         LedgerEditorDialog(
             initial = ledger,
             onDismiss = { editingLedger = null },
-            onConfirm = { name, currency, colorHex ->
+            onConfirm = { name, currency, colorHex, isShared, roomCode ->
                 viewModel.saveLedger(
                     existing = ledger,
                     name = name,
                     iconKey = ledger.iconKey,
                     colorHex = colorHex,
-                    baseCurrencyCode = currency
+                    baseCurrencyCode = currency,
+                    isShared = isShared,
+                    sharedRoomCode = roomCode
                 ) { editingLedger = null }
             }
         )
@@ -202,6 +212,7 @@ private fun LedgerCard(
     txCount: Int,
     isSelected: Boolean,
     onSelect: () -> Unit,
+    onOpenShared: () -> Unit,
     onEdit: () -> Unit,
     onToggleArchive: () -> Unit
 ) {
@@ -255,12 +266,40 @@ private fun LedgerCard(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                    if (ledger.isShared) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "共享 AA",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
                 Text(
-                    text = "本位币 ${ledger.baseCurrencyCode} · $txCount 笔流水",
+                    text = buildString {
+                        append("本位币 ${ledger.baseCurrencyCode} · $txCount 笔流水")
+                        if (ledger.isShared && !ledger.sharedRoomCode.isNullOrBlank()) {
+                            append(" · 房间 ${ledger.sharedRoomCode}")
+                        }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.subtleText
                 )
+            }
+            if (!ledger.isArchived) {
+                IconButton(onClick = onOpenShared) {
+                    Icon(
+                        imageVector = Icons.Rounded.Group,
+                        contentDescription = "共享与分摊设置",
+                        tint = if (ledger.isShared) MaterialTheme.colorScheme.primary else colors.subtleText
+                    )
+                }
             }
             IconButton(onClick = onEdit) {
                 Icon(Icons.Rounded.Edit, contentDescription = "编辑账本")
@@ -281,11 +320,13 @@ private fun LedgerCard(
 private fun LedgerEditorDialog(
     initial: Ledger?,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, currency: String, colorHex: String) -> Unit
+    onConfirm: (name: String, currency: String, colorHex: String, isShared: Boolean, roomCode: String?) -> Unit
 ) {
     var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
     var currency by remember(initial) { mutableStateOf(initial?.baseCurrencyCode ?: "CNY") }
     var colorHex by remember(initial) { mutableStateOf(initial?.colorHex ?: LEDGER_COLOR_HEX_OPTIONS.first()) }
+    var isShared by remember(initial) { mutableStateOf(initial?.isShared ?: false) }
+    var roomCode by remember(initial) { mutableStateOf(initial?.sharedRoomCode ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -334,11 +375,35 @@ private fun LedgerEditorDialog(
                         }
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("开启家庭 / 伴侣共享 AA", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "支持成员管理、AA 分摊与独立房间同步",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalSaifuColors.current.subtleText
+                        )
+                    }
+                    Switch(checked = isShared, onCheckedChange = { isShared = it })
+                }
+                if (isShared) {
+                    OutlinedTextField(
+                        value = roomCode,
+                        onValueChange = { roomCode = it },
+                        label = { Text("共享房间码（留空自动生成）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(name.trim(), currency, colorHex) },
+                onClick = { onConfirm(name.trim(), currency, colorHex, isShared, roomCode.trim().takeIf { it.isNotEmpty() }) },
                 enabled = name.isNotBlank()
             ) {
                 Text("保存")

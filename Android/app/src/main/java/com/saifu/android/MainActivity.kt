@@ -11,16 +11,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.saifu.android.system.AppLocaleHelper
 import com.saifu.android.ui.navigation.SaifuAppRoot
 import com.saifu.android.ui.screens.AppLockScreen
+import com.saifu.android.ui.theme.LocalAppLanguage
+import com.saifu.android.ui.theme.LocalSaifuStrings
 import com.saifu.android.ui.theme.SaifuTheme
+import com.saifu.android.ui.theme.stringsForLanguage
+import com.saifu.domain.model.AppLanguage
 import com.saifu.domain.model.ThemeMode
 import com.saifu.domain.model.TransactionType
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +85,13 @@ class MainActivity : FragmentActivity() {
             val themeMode by container.themePreferences.themeMode.collectAsStateWithLifecycle(
                 initialValue = ThemeMode.SYSTEM
             )
+            val appLanguage by container.themePreferences.appLanguage.collectAsStateWithLifecycle(
+                initialValue = AppLanguage.SYSTEM
+            )
+            LaunchedEffect(appLanguage) {
+                AppLocaleHelper.applyAppLanguage(this@MainActivity, appLanguage)
+            }
+            val localizedStrings = remember(appLanguage) { stringsForLanguage(appLanguage) }
             val isDark = when (themeMode) {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
@@ -117,30 +131,35 @@ class MainActivity : FragmentActivity() {
             val lockPrefs by lockPrefsFlow.collectAsStateWithLifecycle(initialValue = null)
             val isLocked by container.appLockController.isLocked.collectAsStateWithLifecycle()
 
-            SaifuTheme(themeMode = themeMode) {
-                val prefs = lockPrefs
-                if (!bootstrapReady || prefs == null) {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background
-                    ) {}
-                } else {
-                    val quickAddType by pendingQuickAddType.collectAsStateWithLifecycle()
-                    val openRoute by pendingOpenRoute.collectAsStateWithLifecycle()
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        SaifuAppRoot(
-                            container = container,
-                            pendingQuickAddType = quickAddType,
-                            onConsumeQuickAdd = { pendingQuickAddType.value = null },
-                            pendingOpenRoute = openRoute,
-                            onConsumeOpenRoute = { pendingOpenRoute.value = null }
-                        )
-                        if (isLocked && prefs.enabled && !prefs.pinHash.isNullOrBlank()) {
-                            AppLockScreen(
-                                pinHash = prefs.pinHash,
-                                biometricEnabled = prefs.biometricEnabled,
-                                onUnlocked = { container.appLockController.unlock() }
+            CompositionLocalProvider(
+                LocalAppLanguage provides appLanguage,
+                LocalSaifuStrings provides localizedStrings
+            ) {
+                SaifuTheme(themeMode = themeMode) {
+                    val prefs = lockPrefs
+                    if (!bootstrapReady || prefs == null) {
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {}
+                    } else {
+                        val quickAddType by pendingQuickAddType.collectAsStateWithLifecycle()
+                        val openRoute by pendingOpenRoute.collectAsStateWithLifecycle()
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            SaifuAppRoot(
+                                container = container,
+                                pendingQuickAddType = quickAddType,
+                                onConsumeQuickAdd = { pendingQuickAddType.value = null },
+                                pendingOpenRoute = openRoute,
+                                onConsumeOpenRoute = { pendingOpenRoute.value = null }
                             )
+                            if (isLocked && prefs.enabled && !prefs.pinHash.isNullOrBlank()) {
+                                AppLockScreen(
+                                    pinHash = prefs.pinHash,
+                                    biometricEnabled = prefs.biometricEnabled,
+                                    onUnlocked = { container.appLockController.unlock() }
+                                )
+                            }
                         }
                     }
                 }

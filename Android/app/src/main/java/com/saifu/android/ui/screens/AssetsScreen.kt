@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CreditScore
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material3.AlertDialog
@@ -81,7 +82,8 @@ fun AssetsScreen(
     viewModel: AssetsViewModel,
     onQuickTransfer: () -> Unit,
     onOpenInstallments: () -> Unit = {},
-    onOpenReimbursements: () -> Unit = {}
+    onOpenReimbursements: () -> Unit = {},
+    onOpenSavingsGoals: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalSaifuColors.current
@@ -118,31 +120,44 @@ fun AssetsScreen(
             }
 
             item(key = "quick_tools") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        QuickFeatureTile(
+                            icon = Icons.Rounded.CreditScore,
+                            title = "分期管理",
+                            subtitle = if (state.activeInstallmentCount > 0) {
+                                "${state.activeInstallmentCount} 个进行中"
+                            } else {
+                                "信用卡分期账单"
+                            },
+                            onClick = onOpenInstallments,
+                            modifier = Modifier.weight(1f)
+                        )
+                        QuickFeatureTile(
+                            icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                            title = "报销管理",
+                            subtitle = if (state.pendingReimbursementCount > 0) {
+                                "${state.pendingReimbursementCount} 笔待报销"
+                            } else {
+                                "报销核销与入账"
+                            },
+                            onClick = onOpenReimbursements,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     QuickFeatureTile(
-                        icon = Icons.Rounded.CreditScore,
-                        title = "分期管理",
-                        subtitle = if (state.activeInstallmentCount > 0) {
-                            "${state.activeInstallmentCount} 个进行中"
+                        icon = Icons.Rounded.Savings,
+                        title = "存钱目标与心愿单",
+                        subtitle = if (state.activeSavingsGoalCount > 0) {
+                            "${state.activeSavingsGoalCount} 个目标进行中 · 查看进度与达成预测"
                         } else {
-                            "信用卡分期账单"
+                            "设定心愿储蓄目标、绑定储蓄账户或定投追踪"
                         },
-                        onClick = onOpenInstallments,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickFeatureTile(
-                        icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                        title = "报销管理",
-                        subtitle = if (state.pendingReimbursementCount > 0) {
-                            "${state.pendingReimbursementCount} 笔待报销"
-                        } else {
-                            "报销核销与入账"
-                        },
-                        onClick = onOpenReimbursements,
-                        modifier = Modifier.weight(1f)
+                        onClick = onOpenSavingsGoals,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

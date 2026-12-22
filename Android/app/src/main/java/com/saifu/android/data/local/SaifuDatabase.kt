@@ -18,9 +18,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         InstallmentPlanEntity::class,
         LedgerEntity::class,
         CurrencyRateEntity::class,
-        SyncTombstoneEntity::class
+        SyncTombstoneEntity::class,
+        SavingsGoalEntity::class,
+        SavingsContributionEntity::class,
+        LedgerMemberEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SaifuDatabase : RoomDatabase() {
@@ -34,6 +37,9 @@ abstract class SaifuDatabase : RoomDatabase() {
     abstract fun ledgerDao(): LedgerDao
     abstract fun currencyRateDao(): CurrencyRateDao
     abstract fun syncTombstoneDao(): SyncTombstoneDao
+    abstract fun savingsGoalDao(): SavingsGoalDao
+    abstract fun savingsContributionDao(): SavingsContributionDao
+    abstract fun ledgerMemberDao(): LedgerMemberDao
 
     companion object {
         private const val DB_NAME = "saifu_ledger.db"
@@ -187,13 +193,79 @@ abstract class SaifuDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ledgers ADD COLUMN isShared INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE ledgers ADD COLUMN sharedRoomCode TEXT")
+
+                db.execSQL("ALTER TABLE transactions ADD COLUMN paidByMemberId INTEGER")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN splitMethod TEXT")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN splitsJson TEXT NOT NULL DEFAULT '[]'")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS savings_goals (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        ledgerId INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        iconKey TEXT NOT NULL,
+                        colorHex TEXT NOT NULL,
+                        targetAmountCents INTEGER NOT NULL,
+                        savedAmountCents INTEGER NOT NULL,
+                        currencyCode TEXT NOT NULL,
+                        linkedAccountId INTEGER,
+                        targetDateIso TEXT,
+                        monthlyPlanCents INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL,
+                        updatedAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_savings_goals_ledgerId ON savings_goals(ledgerId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS savings_contributions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        goalId INTEGER NOT NULL,
+                        amountCents INTEGER NOT NULL,
+                        occurredAtEpochMs INTEGER NOT NULL,
+                        note TEXT NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL,
+                        updatedAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_savings_contributions_goalId ON savings_contributions(goalId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_savings_contributions_occurredAtEpochMs ON savings_contributions(occurredAtEpochMs)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS ledger_members (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        ledgerId INTEGER NOT NULL,
+                        name TEXT NOT NULL,
+                        avatarColorHex TEXT NOT NULL,
+                        isOwner INTEGER NOT NULL,
+                        isArchived INTEGER NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL,
+                        updatedAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_ledger_members_ledgerId ON ledger_members(ledgerId)")
+            }
+        }
+
         fun create(context: Context): SaifuDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 SaifuDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
         }
     }

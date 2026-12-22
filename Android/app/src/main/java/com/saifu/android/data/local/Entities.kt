@@ -12,13 +12,19 @@ import com.saifu.domain.model.CurrencyRate
 import com.saifu.domain.model.InstallmentPlan
 import com.saifu.domain.model.InstallmentStatus
 import com.saifu.domain.model.Ledger
+import com.saifu.domain.model.LedgerMember
 import com.saifu.domain.model.RecurrenceFrequency
 import com.saifu.domain.model.RecurringRule
 import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SavingsContribution
+import com.saifu.domain.model.SavingsGoal
+import com.saifu.domain.model.SavingsGoalStatus
+import com.saifu.domain.model.SplitMethod
 import com.saifu.domain.model.SyncEntityType
 import com.saifu.domain.model.SyncTombstone
 import com.saifu.domain.model.Tag
 import com.saifu.domain.model.Transaction
+import com.saifu.domain.model.TransactionSplit
 import com.saifu.domain.model.TransactionType
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -37,6 +43,13 @@ private fun encodeStringList(paths: List<String>): String =
 private fun decodeStringList(raw: String): List<String> =
     if (raw.isBlank() || raw == "[]") emptyList()
     else runCatching { entityJson.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+
+private fun encodeTransactionSplits(splits: List<TransactionSplit>): String =
+    if (splits.isEmpty()) "[]" else entityJson.encodeToString(splits)
+
+private fun decodeTransactionSplits(raw: String): List<TransactionSplit> =
+    if (raw.isBlank() || raw == "[]") emptyList()
+    else runCatching { entityJson.decodeFromString<List<TransactionSplit>>(raw) }.getOrDefault(emptyList())
 
 @Entity(tableName = "accounts")
 data class AccountEntity(
@@ -129,7 +142,10 @@ data class TransactionEntity(
     val relatedTransactionId: Long? = null,
     val recurringRuleId: Long? = null,
     val installmentPlanId: Long? = null,
-    val externalId: String? = null
+    val externalId: String? = null,
+    val paidByMemberId: Long? = null,
+    val splitMethod: String? = null,
+    val splitsJson: String = "[]"
 )
 
 @Entity(tableName = "ledgers")
@@ -143,7 +159,60 @@ data class LedgerEntity(
     val isArchived: Boolean,
     val sortOrder: Int,
     val createdAtEpochMs: Long,
-    val updatedAtEpochMs: Long
+    val updatedAtEpochMs: Long,
+    val isShared: Boolean = false,
+    val sharedRoomCode: String? = null
+)
+
+@Entity(
+    tableName = "savings_goals",
+    indices = [Index(value = ["ledgerId"])]
+)
+data class SavingsGoalEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val ledgerId: Long,
+    val name: String,
+    val iconKey: String,
+    val colorHex: String,
+    val targetAmountCents: Long,
+    val savedAmountCents: Long,
+    val currencyCode: String,
+    val linkedAccountId: Long? = null,
+    val targetDateIso: String? = null,
+    val monthlyPlanCents: Long = 0L,
+    val status: String = SavingsGoalStatus.ACTIVE.name,
+    val note: String = "",
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Entity(
+    tableName = "savings_contributions",
+    indices = [Index(value = ["goalId"]), Index(value = ["occurredAtEpochMs"])]
+)
+data class SavingsContributionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val goalId: Long,
+    val amountCents: Long,
+    val occurredAtEpochMs: Long,
+    val note: String = "",
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Entity(
+    tableName = "ledger_members",
+    indices = [Index(value = ["ledgerId"])]
+)
+data class LedgerMemberEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val ledgerId: Long,
+    val name: String,
+    val avatarColorHex: String,
+    val isOwner: Boolean,
+    val isArchived: Boolean,
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
 )
 
 @Entity(tableName = "currency_rates")
@@ -336,7 +405,10 @@ fun TransactionEntity.toDomain(): Transaction = Transaction(
     relatedTransactionId = relatedTransactionId,
     recurringRuleId = recurringRuleId,
     installmentPlanId = installmentPlanId,
-    externalId = externalId
+    externalId = externalId,
+    paidByMemberId = paidByMemberId,
+    splitMethod = splitMethod?.let { raw -> runCatching { SplitMethod.valueOf(raw) }.getOrNull() },
+    splits = decodeTransactionSplits(splitsJson)
 )
 
 fun Transaction.toEntity(): TransactionEntity = TransactionEntity(
@@ -360,7 +432,10 @@ fun Transaction.toEntity(): TransactionEntity = TransactionEntity(
     relatedTransactionId = relatedTransactionId,
     recurringRuleId = recurringRuleId,
     installmentPlanId = installmentPlanId,
-    externalId = externalId
+    externalId = externalId,
+    paidByMemberId = paidByMemberId,
+    splitMethod = splitMethod?.name,
+    splitsJson = encodeTransactionSplits(splits)
 )
 
 fun LedgerEntity.toDomain(): Ledger = Ledger(
@@ -373,7 +448,9 @@ fun LedgerEntity.toDomain(): Ledger = Ledger(
     isArchived = isArchived,
     sortOrder = sortOrder,
     createdAtEpochMs = createdAtEpochMs,
-    updatedAtEpochMs = updatedAtEpochMs
+    updatedAtEpochMs = updatedAtEpochMs,
+    isShared = isShared,
+    sharedRoomCode = sharedRoomCode
 )
 
 fun Ledger.toEntity(): LedgerEntity = LedgerEntity(
@@ -385,6 +462,86 @@ fun Ledger.toEntity(): LedgerEntity = LedgerEntity(
     isDefault = isDefault,
     isArchived = isArchived,
     sortOrder = sortOrder,
+    createdAtEpochMs = createdAtEpochMs,
+    updatedAtEpochMs = updatedAtEpochMs,
+    isShared = isShared,
+    sharedRoomCode = sharedRoomCode
+)
+
+fun SavingsGoalEntity.toDomain(): SavingsGoal = SavingsGoal(
+    id = id,
+    ledgerId = ledgerId,
+    name = name,
+    iconKey = iconKey,
+    colorHex = colorHex,
+    targetAmountCents = targetAmountCents,
+    savedAmountCents = savedAmountCents,
+    currencyCode = currencyCode,
+    linkedAccountId = linkedAccountId,
+    targetDateIso = targetDateIso,
+    monthlyPlanCents = monthlyPlanCents,
+    status = runCatching { SavingsGoalStatus.valueOf(status) }.getOrDefault(SavingsGoalStatus.ACTIVE),
+    note = note,
+    createdAtEpochMs = createdAtEpochMs,
+    updatedAtEpochMs = updatedAtEpochMs
+)
+
+fun SavingsGoal.toEntity(): SavingsGoalEntity = SavingsGoalEntity(
+    id = id,
+    ledgerId = ledgerId,
+    name = name,
+    iconKey = iconKey,
+    colorHex = colorHex,
+    targetAmountCents = targetAmountCents,
+    savedAmountCents = savedAmountCents,
+    currencyCode = currencyCode.uppercase(),
+    linkedAccountId = linkedAccountId,
+    targetDateIso = targetDateIso?.trim()?.takeIf { it.isNotEmpty() },
+    monthlyPlanCents = monthlyPlanCents,
+    status = status.name,
+    note = note,
+    createdAtEpochMs = createdAtEpochMs,
+    updatedAtEpochMs = updatedAtEpochMs
+)
+
+fun SavingsContributionEntity.toDomain(): SavingsContribution = SavingsContribution(
+    id = id,
+    goalId = goalId,
+    amountCents = amountCents,
+    occurredAtEpochMs = occurredAtEpochMs,
+    note = note,
+    createdAtEpochMs = createdAtEpochMs,
+    updatedAtEpochMs = updatedAtEpochMs
+)
+
+fun SavingsContribution.toEntity(): SavingsContributionEntity = SavingsContributionEntity(
+    id = id,
+    goalId = goalId,
+    amountCents = amountCents,
+    occurredAtEpochMs = occurredAtEpochMs,
+    note = note,
+    createdAtEpochMs = createdAtEpochMs,
+    updatedAtEpochMs = updatedAtEpochMs
+)
+
+fun LedgerMemberEntity.toDomain(): LedgerMember = LedgerMember(
+    id = id,
+    ledgerId = ledgerId,
+    name = name,
+    avatarColorHex = avatarColorHex,
+    isOwner = isOwner,
+    isArchived = isArchived,
+    createdAtEpochMs = createdAtEpochMs,
+    updatedAtEpochMs = updatedAtEpochMs
+)
+
+fun LedgerMember.toEntity(): LedgerMemberEntity = LedgerMemberEntity(
+    id = id,
+    ledgerId = ledgerId,
+    name = name,
+    avatarColorHex = avatarColorHex,
+    isOwner = isOwner,
+    isArchived = isArchived,
     createdAtEpochMs = createdAtEpochMs,
     updatedAtEpochMs = updatedAtEpochMs
 )

@@ -37,12 +37,17 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -50,6 +55,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -65,13 +71,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saifu.android.BuildConfig
 import com.saifu.android.ui.components.BudgetStartDayPickerDialog
 import com.saifu.android.ui.components.formatBudgetStartDayLabel
 import com.saifu.android.ui.theme.LocalSaifuColors
+import com.saifu.android.ui.theme.SaifuI18n
 import com.saifu.android.ui.viewmodel.SettingsViewModel
+import com.saifu.domain.model.AppLanguage
 import com.saifu.domain.model.BackupSnapshot
 import com.saifu.domain.model.ThemeMode
 import kotlinx.coroutines.Dispatchers
@@ -90,6 +100,7 @@ fun SettingsScreen(
     onOpenRecurring: () -> Unit = {},
     onOpenReimbursements: () -> Unit = {},
     onOpenInstallments: () -> Unit = {},
+    onOpenSavingsGoals: () -> Unit = {},
     onOpenSecurityAndReminders: () -> Unit = {},
     onOpenLedgers: () -> Unit = {},
     onOpenCurrencies: () -> Unit = {},
@@ -99,8 +110,10 @@ fun SettingsScreen(
     onSuppressAutoLock: () -> Unit = {}
 ) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
     val budgetStartDay by viewModel.budgetStartDay.collectAsStateWithLifecycle()
     val colors = LocalSaifuColors.current
+    val strings = SaifuI18n.strings
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -108,6 +121,9 @@ fun SettingsScreen(
     var showBudgetStartDayDialog by remember { mutableStateOf(false) }
     var showDemoConfirm by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showBackupExportDialog by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+    var pendingEncryptedRestoreRaw by remember { mutableStateOf<String?>(null) }
 
     val csvExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -133,10 +149,12 @@ fun SettingsScreen(
     val jsonBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
+        val passphrase = pendingExportPassphrase
+        pendingExportPassphrase = null
         if (uri != null) {
             scope.launch {
                 val res = runCatching {
-                    val json = viewModel.generateJsonBackup()
+                    val json = viewModel.generateJsonBackup(e2eePassphrase = passphrase)
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             out.write(json.toByteArray(Charsets.UTF_8))
@@ -144,8 +162,12 @@ fun SettingsScreen(
                     }
                 }
                 snackbarHostState.showSnackbar(
-                    if (res.isSuccess) "已生成 JSON 全量备份（schema v${BackupSnapshot.CURRENT_SCHEMA_VERSION}）"
-                    else "备份失败：${res.exceptionOrNull()?.message}"
+                    if (res.isSuccess) {
+                        val encNote = if (!passphrase.isNullOrEmpty()) " · E2EE 已加密" else ""
+                        "已生成 JSON 全量备份（schema v${BackupSnapshot.CURRENT_SCHEMA_VERSION}$encNote）"
+                    } else {
+                        "备份失败：${res.exceptionOrNull()?.message}"
+                    }
                 )
             }
         }
@@ -163,16 +185,22 @@ fun SettingsScreen(
                         } ?: error("无法读取所选文件")
                     }
                 }
-                val message = rawResult.fold(
+                rawResult.fold(
                     onSuccess = { text ->
-                        viewModel.restoreJsonBackup(text).fold(
-                            onSuccess = { count -> "备份恢复成功，共恢复 $count 笔账单" },
-                            onFailure = { e -> "恢复失败：${e.message}" }
-                        )
+                        if (viewModel.isEncryptedBackupPayload(text)) {
+                            pendingEncryptedRestoreRaw = text
+                        } else {
+                            val msg = viewModel.restoreJsonBackup(text).fold(
+                                onSuccess = { count -> "备份恢复成功，共恢复 $count 笔账单" },
+                                onFailure = { e -> "恢复失败：${e.message}" }
+                            )
+                            snackbarHostState.showSnackbar(msg)
+                        }
                     },
-                    onFailure = { e -> "读取失败：${e.message}" }
+                    onFailure = { e ->
+                        snackbarHostState.showSnackbar("读取失败：${e.message}")
+                    }
                 )
-                snackbarHostState.showSnackbar(message)
             }
         }
     }
@@ -183,7 +211,7 @@ fun SettingsScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text("设置与数据", fontWeight = FontWeight.Bold) }
+                title = { Text(strings.settingsTitle, fontWeight = FontWeight.Bold) }
             )
         }
     ) { innerPadding ->
@@ -215,6 +243,13 @@ fun SettingsScreen(
                         title = "分期管理",
                         subtitle = "管理信用卡分期期数、手续费与提前结清",
                         onClick = onOpenInstallments
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
+                    SettingsRow(
+                        icon = Icons.Rounded.Savings,
+                        title = strings.savingsGoalsTitle,
+                        subtitle = strings.savingsGoalsSubtitle,
+                        onClick = onOpenSavingsGoals
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
@@ -262,15 +297,15 @@ fun SettingsScreen(
                 SettingsCard(title = "账本与同步") {
                     SettingsRow(
                         icon = Icons.Rounded.Book,
-                        title = "账本管理",
-                        subtitle = "创建与切换家庭、旅行、项目等独立账本",
+                        title = "账本管理（支持共享 AA）",
+                        subtitle = "多账本切换、家庭/伴侣共享账本与成员结算",
                         onClick = onOpenLedgers
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.CurrencyExchange,
-                        title = "多币种与汇率",
-                        subtitle = "管理常用货币与自定义汇率换算",
+                        title = strings.onlineFxTitle,
+                        subtitle = "实时在线汇率刷新、每日自动更新与自定义汇率",
                         onClick = onOpenCurrencies
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
@@ -302,8 +337,12 @@ fun SettingsScreen(
             }
 
             item(key = "theme_section") {
-                SettingsCard(title = "外观主题") {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                SettingsCard(title = strings.appearanceSection) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(strings.themeModeTitle, style = MaterialTheme.typography.labelMedium, color = colors.subtleText)
                         val options = listOf(
                             ThemeMode.SYSTEM to "跟随系统",
                             ThemeMode.LIGHT to "浅色",
@@ -317,6 +356,24 @@ fun SettingsScreen(
                                     shape = SegmentedButtonDefaults.itemShape(idx, options.size),
                                     icon = {}
                                 ) { Text(label) }
+                            }
+                        }
+
+                        Text(strings.languageTitle, style = MaterialTheme.typography.labelMedium, color = colors.subtleText)
+                        val langOptions = listOf(
+                            AppLanguage.SYSTEM to strings.languageSystem,
+                            AppLanguage.ZH_CN to strings.languageZhCn,
+                            AppLanguage.EN to strings.languageEn,
+                            AppLanguage.JA to strings.languageJa
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            langOptions.forEachIndexed { idx, (lang, label) ->
+                                SegmentedButton(
+                                    selected = appLanguage == lang,
+                                    onClick = { viewModel.setAppLanguage(lang) },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, langOptions.size),
+                                    icon = {}
+                                ) { Text(label, maxLines = 1) }
                             }
                         }
                     }
@@ -338,11 +395,8 @@ fun SettingsScreen(
                     SettingsRow(
                         icon = Icons.Rounded.CloudUpload,
                         title = "导出 JSON 备份",
-                        subtitle = "全量数据快照（Schema v${BackupSnapshot.CURRENT_SCHEMA_VERSION}）",
-                        onClick = {
-                            onSuppressAutoLock()
-                            jsonBackupLauncher.launch("saifu_backup_${LocalDate.now()}.json")
-                        }
+                        subtitle = "全量数据快照（Schema v${BackupSnapshot.CURRENT_SCHEMA_VERSION}，可选 E2EE 加密）",
+                        onClick = { showBackupExportDialog = true }
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
@@ -446,6 +500,126 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showBackupExportDialog) {
+        var encryptBackup by remember { mutableStateOf(false) }
+        var passphrase by remember { mutableStateOf("") }
+        var showSecret by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showBackupExportDialog = false },
+            title = { Text("导出 JSON 全量备份") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("端到端加密（E2EE）导出", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "使用口令 AES-256-GCM 加密，Android / iOS / macOS 通用",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.subtleText
+                            )
+                        }
+                        Switch(checked = encryptBackup, onCheckedChange = { encryptBackup = it })
+                    }
+                    if (encryptBackup) {
+                        OutlinedTextField(
+                            value = passphrase,
+                            onValueChange = { passphrase = it },
+                            label = { Text("加密口令（至少 6 位）") },
+                            singleLine = true,
+                            visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showSecret = !showSecret }) {
+                                    Icon(
+                                        imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = "显示/隐藏口令"
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !encryptBackup || passphrase.length >= 6,
+                    onClick = {
+                        showBackupExportDialog = false
+                        pendingExportPassphrase = if (encryptBackup) passphrase else null
+                        onSuppressAutoLock()
+                        val suffix = if (encryptBackup) "_e2ee" else ""
+                        jsonBackupLauncher.launch("saifu_backup_${LocalDate.now()}${suffix}.json")
+                    }
+                ) {
+                    Text(if (encryptBackup) "加密导出" else "明文导出")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackupExportDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    pendingEncryptedRestoreRaw?.let { rawEncrypted ->
+        var passphrase by remember(rawEncrypted) { mutableStateOf("") }
+        var showSecret by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { pendingEncryptedRestoreRaw = null },
+            title = { Text("解密 E2EE 备份文件") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "检测到该备份已启用端到端加密（SAIFU_E2EE_V1），请输入导出或同步时设置的加密口令。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.subtleText
+                    )
+                    OutlinedTextField(
+                        value = passphrase,
+                        onValueChange = { passphrase = it },
+                        label = { Text("解密口令") },
+                        singleLine = true,
+                        visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showSecret = !showSecret }) {
+                                Icon(
+                                    imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "显示/隐藏口令"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = passphrase.isNotEmpty(),
+                    onClick = {
+                        val payload = rawEncrypted
+                        val secret = passphrase
+                        pendingEncryptedRestoreRaw = null
+                        scope.launch {
+                            val msg = viewModel.restoreJsonBackup(payload, e2eePassphrase = secret).fold(
+                                onSuccess = { count -> "E2EE 解密并恢复成功，共恢复 $count 笔账单" },
+                                onFailure = { e -> "恢复失败：${e.message}" }
+                            )
+                            snackbarHostState.showSnackbar(msg)
+                        }
+                    }
+                ) {
+                    Text("解密并恢复")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingEncryptedRestoreRaw = null }) { Text("取消") }
             }
         )
     }

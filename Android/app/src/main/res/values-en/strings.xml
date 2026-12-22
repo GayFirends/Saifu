@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Saifu</string>
+    <string name="shortcut_expense_short">Expense</string>
+    <string name="shortcut_expense_long">Quick add an expense</string>
+    <string name="shortcut_income_short">Income</string>
+    <string name="shortcut_income_long">Quick add an income</string>
+    <string name="shortcut_transfer_short">Transfer</string>
+    <string name="shortcut_transfer_long">Quick add a transfer</string>
+    <string name="widget_quick_add_desc">One-tap expense, income, or transfer entry</string>
+</resources>
