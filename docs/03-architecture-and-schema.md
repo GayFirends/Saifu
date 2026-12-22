@@ -11,12 +11,12 @@ saifu/
 │   ├── 01-competitive-research.md      # 同类 App 互联网调研报告
 │   ├── 02-product-and-dev-plan.md      # 产品设计、页面流程与分阶段开发计划
 │   └── 03-architecture-and-schema.md   # 技术选型依据与跨平台数据契约（本文档）
-├── Android/                            # ✅ Android 客户端（Kotlin + Jetpack Compose + Room v4，Phase 4.2 已完成）
-├── iOS/                                # ✅ Apple 多端客户端（Swift + SwiftUI + Vision/Speech + App Intents，iOS/iPadOS/macOS，Phase 4.2 已完成）
+├── Android/                            # ✅ Android 客户端（Kotlin + Jetpack Compose + Room v5，Phase 5 已完成）
+├── iOS/                                # ✅ Apple 多端客户端（Swift + SwiftUI + Vision/Speech + CryptoKit + App Intents，iOS/iPadOS/macOS，Phase 5 已完成）
 └── shared/                             # 🔜 可选预留：未来若升级 KMP 时从 core-domain 抽离的共享模块
 ```
 
-> 注：Android `core-domain` 与 Apple `SaifuCore` 保持 1:1 领域模型、算法与 Schema v4 JSON 契约对齐。
+> 注：Android `core-domain` 与 Apple `SaifuCore` 保持 1:1 领域模型、算法、Schema v5 JSON 及 E2EE 加密信封契约字节级对齐。
 
 ---
 
@@ -146,15 +146,14 @@ saifu/
 | `status` | `Enum` | `ACTIVE` / `COMPLETED` / `CANCELLED` |
 | `note` | `String` | 备注 |
 
-### 8. 版本化 JSON 备份格式演进（`schemaVersion = 4`，向下兼容 `v1 / v2 / v3`）
+### 8. 版本化 JSON 备份格式演进（`schemaVersion = 5`，向下兼容 `v1 / v2 / v3 / v4`）
 
 ```json
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "appName": "Saifu",
   "exportedAtEpochMs": 1797686400000,
   "budgetStartDay": 1,
-  "activeLedgerId": 1,
   "ledgers": [ ... ],
   "currencyRates": [ ... ],
   "accounts": [ ... ],
@@ -168,21 +167,24 @@ saifu/
     { "entityType": "TRANSACTION", "entityKey": "42", "deletedAtEpochMs": 1797686401234 }
   ],
   "attachments": [
-    { "sha256": "<64-hex>", "fileName": "<64-hex>.jpg", "sizeBytes": 128430, "mimeType": "image/jpeg", "updatedAtEpochMs": 1797686401234 }
-  ]
+    { "sha256": "<64-hex>", "fileName": "<64-hex>.jpg", "sizeBytes": 128430, "updatedAtEpochMs": 1797686401234 }
+  ],
+  "savingsGoals": [ ... ],
+  "savingsContributions": [ ... ],
+  "ledgerMembers": [ ... ]
 }
 ```
 
 #### Schema v3 & v4 增量同步契约说明
-1. **v3 多账本与多币种扩展**：新增 `activeLedgerId`、`ledgers`（`Ledger`）、`currencyRates`（`CurrencyRate`），以及 `Transaction.externalId`（用于微信/支付宝账单导入去重）、`RecurringRule.ledgerId`、`InstallmentPlan.ledgerId`。
+1. **v3 多账本与多币种扩展**：新增 `ledgers`（`Ledger`）、`currencyRates`（`CurrencyRate`），以及 `Transaction.externalId`（用于微信/支付宝账单导入去重）、`RecurringRule.ledgerId`、`InstallmentPlan.ledgerId`。
 2. **v4 双向增量合并（LWW + Tombstone）**：
    - `Category`、`Tag`、`Ledger`、`CurrencyRate`、`Account`、`Transaction`、`Budget`、`RecurringRule`、`InstallmentPlan` 均具备 `updatedAtEpochMs`；
    - 物理删除实体（如 `Transaction`、`RecurringRule`、`InstallmentPlan`、`CurrencyRate`）时在本地持久化 `SyncTombstone(entityType, entityKey, deletedAtEpochMs)`；
    - 双端合并引擎 `SnapshotMerger`（Kotlin `core-domain` 与 Swift `SaifuCore` 1:1 镜像）先处理 Tombstone 覆盖，再按 `updatedAtEpochMs` 执行 Last-Write-Wins；对于双端离线新建导致的同 ID 不同实体（`createdAtEpochMs` 或核心指纹不一致），自动将远端实体重分配新 ID 并级联更新 `relatedTransactionId`、`parentId`、`accountId` 等引用；合并完成后基于账户期初余额与全量有效流水重算所有账户实时余额，确保绝对账实一致。
 3. **WebDAV 路径与 SHA-256 票据附件同步**：
-   - 远端快照文件位于 `<remoteFolder>/saifu-backup-v4.json`（首次升级时兼容回退读取 `<remoteFolder>/saifu-backup-v3.json`）；
+   - 远端主快照文件位于 `<remoteFolder>/saifu-backup-v5.json`（首次升级时兼容回退读取 `saifu-backup-v4.json` / `saifu-backup-v3.json`）；
    - 票据图片按内容 SHA-256 命名存储为 `<sha256>.jpg`，同步时通过 `HEAD` 探测远端是否已存在，仅 `PUT` 上传缺失文件并 `GET` 拉取远端清单中本地缺失的票据图片至 `<remoteFolder>/attachments/<sha256>.jpg`。
-4. **向后兼容**：读取历史 `schemaVersion = 1 / 2 / 3` 快照时，缺失字段（`ledgers`、`currencyRates`、`tombstones`、`attachments`、`updatedAtEpochMs` 等）均安全回退至确定性默认值，保证历史备份 100% 可恢复。
+4. **向后兼容**：读取历史 `schemaVersion = 1 / 2 / 3 / 4` 快照时，缺失字段（`ledgers`、`currencyRates`、`tombstones`、`attachments`、`savingsGoals`、`savingsContributions`、`ledgerMembers`、`updatedAtEpochMs` 等）均安全回退至确定性默认值，保证历史备份 100% 可恢复。
 
 ### 9. Phase 4.2 端侧智能解析、高级统计与多源账单导入（零云端依赖）
 1. **端侧离线 OCR 与语音/NLP 解析**：
@@ -193,3 +195,43 @@ saifu/
    - 新增 **年度收支热力图**（52 周×7 天网格 + 分位数强度 0–4）、**多月资产净值历史回溯趋势**（基于当前余额与 `BalanceDeltaCalculator` 按月逆向回滚计算各月末总资产/总负债/净资产）及 **3 列现金流桑基图**（按收入分类/期初调剂 → 资金池 → 支出分类/结余构建有向流量边）。
 3. **多源账单导入与自定义 CSV 映射模板**：
    - `BillImportParser` 统一支持微信支付 CSV、支付宝 CSV、Apple Card CSV、主流中文/通用银行 CSV、银行对账单 PDF 文本及用户自定义 `CustomCsvTemplate`（表头行号、分隔符、日期/金额/方向/商户/备注/分类/单号/币种列索引，本地分别持久化于 Android DataStore 与 Apple UserDefaults）。
+
+### 10. Phase 5 财务规划、共享账本、在线汇率、E2EE 与国际化（Schema v5）
+
+Android Room 升级至 `version = 5`（显式 `MIGRATION_4_5`），与 Apple `SaifuCore` 保持 Schema v5 1:1 同步契约：
+
+1. **存钱目标与心愿单（`SavingsGoal` & `SavingsContribution`）**：
+   - `SavingsGoal`：`id`, `ledgerId`, `name`, `iconKey`, `colorHex`, `targetAmountCents`, `savedAmountCents`, `currencyCode`, `linkedAccountId`, `targetDateIso`, `monthlyPlanCents`, `status` (`ACTIVE` / `COMPLETED` / `ARCHIVED`), `note`, `createdAtEpochMs`, `updatedAtEpochMs`。
+   - `SavingsContribution`：`id`, `goalId`, `amountCents`（正数为存入、负数为取出）, `occurredAtEpochMs`, `note`, `createdAtEpochMs`, `updatedAtEpochMs`。
+   - 领域计算器 `SavingsGoalCalculator` 自动判断绑定账户余额实时映射或手动存取累计，推算达成日期（ETA）、截止日所需月定投额、进度健康度及多币种折算汇总；同步 Tombstone 扩展支持 `SAVINGS_GOAL` 与 `SAVINGS_CONTRIBUTION`。
+2. **家庭 / 伴侣共享账本与 AA 分摊（`LedgerMember` & `TransactionSplit`）**：
+   - `Ledger` 新增 `isShared: Boolean` 与 `sharedRoomCode: String`；`LedgerMember` 包含 `id`, `ledgerId`, `name`, `avatarColorHex`, `isOwner`, `isArchived`, `createdAtEpochMs`, `updatedAtEpochMs`（Tombstone 类型 `LEDGER_MEMBER`）。
+   - `Transaction` 新增 `paidByMemberId: Int64?`、`splitMethod: SplitMethod`（`NONE` / `EQUAL` / `PERCENTAGE` / `EXACT`）及 `splits: List<TransactionSplit>`（`memberId`, `amountCents`, `shareRatio?`）。
+   - 领域计算器 `SharedLedgerCalculator` 提供均分（首项吸收余数分）、按比例、按精确金额分摊校验、各成员垫付/应付/净余额汇总、贪心匹配**最少转账笔数结算方案**，以及共享房间快照抽取与合并（`extractSharedLedgerSnapshot` / `mergeSharedLedgerSnapshot`）。
+   - WebDAV 共享房间采用独立隔离路径 `<remoteFolder>/shared/<roomCode>/saifu-shared-v5.json`，仅传输该共享账本元数据、成员与账单，严格隔离成员各自的其他私有账本。
+3. **在线实时汇率自动刷新（`ExchangeRateParser`）**：
+   - 主数据源 `https://open.er-api.com/v6/latest/CNY`（免 Key），自动回退 `https://api.frankfurter.app/latest?from=CNY`（ECB 欧洲央行）；双端通过 `ExchangeRateParser.parseAndMerge` 统一归一化为锚定 `CNY` 的 `rateToCny`，仅更新已存在币种并保留用户自定义小众币种汇率；支持手动刷新与每日自动静默刷新开关，无网时完全离线兜底。
+4. **全链路端到端加密 E2EE（`SAIFU_E2EE_V1` · `SnapshotCryptoCodec`）**：
+   - 覆盖 WebDAV 主库同步、WebDAV 共享账本房间与本地 JSON 加密导出/自动识别解密恢复，口令最低 6 位。
+   - 跨平台字节级互通规范：
+     - **KDF**：`PBKDF2-HMAC-SHA256`，随机 16 字节 `salt`，默认 `120,000` 次迭代（校验安全范围 `10,000..2,000,000`），派生 256-bit 对称密钥；
+     - **AEAD 加密**：`AES-256-GCM`，随机 12 字节 `nonce`，16 字节认证 `tag`（Android 使用 `javax.crypto` `AES/GCM/NoPadding` 拆离尾部 16B tag，Apple 使用 `CommonCrypto` + `CryptoKit.AES.GCM`）；
+     - **信封格式（`EncryptedBackupEnvelope`）**：
+
+```json
+{
+  "format": "SAIFU_E2EE_V1",
+  "kdf": "PBKDF2-HMAC-SHA256",
+  "iterations": 120000,
+  "cipher": "AES-256-GCM",
+  "saltBase64": "<16-byte-base64>",
+  "nonceBase64": "<12-byte-base64>",
+  "ciphertextBase64": "<ciphertext-base64>",
+  "tagBase64": "<16-byte-gcm-tag-base64>",
+  "schemaVersion": 5,
+  "encryptedAtEpochMs": 1797686400000
+}
+```
+
+5. **多语言国际化（i18n）**：
+   - 统一支持 `AppLanguage`：`SYSTEM`（跟随系统）/ `ZH_CN`（简体中文）/ `EN`（English）/ `JA`（日本語）；Android 基于 `AppCompatDelegate.setApplicationLocales` + `values` / `values-en` / `values-ja` 资源，Apple 基于 `SaifuStrings` + SwiftUI `.environment(\.locale, ...)` 实时响应切换。
