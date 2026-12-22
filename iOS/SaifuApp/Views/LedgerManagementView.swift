@@ -5,6 +5,7 @@ struct LedgerManagementView: View {
     @Environment(SaifuAppState.self) private var appState
 
     @State private var editingLedger: Ledger?
+    @State private var sharedLedgerTarget: Ledger?
     @State private var showingNewSheet = false
     @State private var errorMessage: String?
 
@@ -74,6 +75,9 @@ struct LedgerManagementView: View {
             LedgerEditorSheet(existing: ledger)
                 .environment(appState)
         }
+        .navigationDestination(item: $sharedLedgerTarget) { ledger in
+            SharedLedgerView(ledgerId: ledger.id)
+        }
         .alert("操作提示", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
@@ -88,45 +92,76 @@ struct LedgerManagementView: View {
     private func ledgerRow(_ ledger: Ledger) -> some View {
         let isActive = ledger.id == appState.activeLedger.id
         let txCount = appState.transactionCount(forLedgerId: ledger.id)
+        let memberCount = appState.activeMembers(forLedgerId: ledger.id).count
         let sym = CurrencyConverter.symbol(for: ledger.baseCurrencyCode, rates: appState.currencyRateMap)
 
-        Button {
-            appState.switchLedger(id: ledger.id)
-        } label: {
-            HStack(spacing: 12) {
-                ledgerIcon(ledger)
+        HStack(spacing: 12) {
+            Button {
+                appState.switchLedger(id: ledger.id)
+            } label: {
+                HStack(spacing: 12) {
+                    ledgerIcon(ledger)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(ledger.name)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.primary)
-                        if ledger.isDefault {
-                            Text("默认")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(SaifuTheme.brandPrimary.opacity(0.14), in: Capsule())
-                                .foregroundStyle(SaifuTheme.brandPrimary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(ledger.name)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.primary)
+                            if ledger.isDefault {
+                                Text("默认")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(SaifuTheme.brandPrimary.opacity(0.14), in: Capsule())
+                                    .foregroundStyle(SaifuTheme.brandPrimary)
+                            }
+                            if ledger.isShared {
+                                Text("共享")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color(hex: "#7C3AED").opacity(0.14), in: Capsule())
+                                    .foregroundStyle(Color(hex: "#7C3AED"))
+                            }
                         }
-                    }
-                    Text("基准币种：\(ledger.baseCurrencyCode) (\(sym.trimmingCharacters(in: .whitespaces))) · \(txCount) 笔账单")
+                        HStack(spacing: 4) {
+                            Text("基准币种：\(ledger.baseCurrencyCode) (\(sym.trimmingCharacters(in: .whitespaces))) · \(txCount) 笔账单")
+                            if ledger.isShared && memberCount > 0 {
+                                Text("· \(memberCount) 位成员")
+                            }
+                        }
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                }
+                    }
 
-                Spacer()
+                    Spacer()
 
-                if isActive {
-                    Label("当前", systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(SaifuTheme.brandPrimary)
+                    if isActive {
+                        Label("当前", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SaifuTheme.brandPrimary)
+                    }
                 }
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            Button {
+                sharedLedgerTarget = ledger
+            } label: {
+                Image(systemName: ledger.isShared ? "person.2.fill" : "person.2")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(ledger.isShared ? Color(hex: "#7C3AED") : .secondary)
+                    .padding(7)
+                    .background(
+                        (ledger.isShared ? Color(hex: "#7C3AED").opacity(0.12) : SaifuTheme.controlFill),
+                        in: Circle()
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("家庭共享与 AA 分摊")
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 2)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if activeLedgers.count > 1 {
                 Button(role: .destructive) {
@@ -145,12 +180,23 @@ struct LedgerManagementView: View {
                 Label("编辑", systemImage: "pencil")
             }
             .tint(.blue)
+            Button {
+                sharedLedgerTarget = ledger
+            } label: {
+                Label("共享", systemImage: "person.2")
+            }
+            .tint(Color(hex: "#7C3AED"))
         }
         .contextMenu {
             Button {
                 appState.switchLedger(id: ledger.id)
             } label: {
                 Label("切换至此账本", systemImage: "checkmark.circle")
+            }
+            Button {
+                sharedLedgerTarget = ledger
+            } label: {
+                Label("家庭共享与 AA 结算", systemImage: "person.2")
             }
             Button {
                 editingLedger = ledger
@@ -203,6 +249,8 @@ private struct LedgerEditorSheet: View {
     @State private var colorHex: String = "#0F766E"
     @State private var baseCurrencyCode: String = CurrencyConverter.defaultCurrency
     @State private var isDefault: Bool = false
+    @State private var isShared: Bool = false
+    @State private var sharedRoomCode: String = ""
     @State private var errorMessage: String?
 
     private let iconOptions: [(String, String)] = [
@@ -234,6 +282,21 @@ private struct LedgerEditorSheet: View {
                         }
                     }
                     Toggle("设为默认账本", isOn: $isDefault)
+                }
+
+                Section {
+                    Toggle("开启家庭 / 伴侣共享模式", isOn: $isShared)
+                    if isShared {
+                        TextField("共享房间码（留空自动生成）", text: $sharedRoomCode)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                    }
+                } header: {
+                    Text("共享协作（Phase 5）")
+                } footer: {
+                    Text("开启后可在账单中指定垫付人与 AA 分摊，并通过 WebDAV 独立房间路径同步成员与账单。")
                 }
 
                 Section("图标") {
@@ -318,13 +381,28 @@ private struct LedgerEditorSheet: View {
                     colorHex = e.colorHex
                     baseCurrencyCode = e.baseCurrencyCode
                     isDefault = e.isDefault
+                    isShared = e.isShared
+                    sharedRoomCode = e.sharedRoomCode ?? ""
                 }
             }
         }
-        .saifuMacSheetFrame(width: 440, height: 560)
+        .saifuMacSheetFrame(width: 440, height: 620)
     }
 
     private func save() {
+        let trimmedRoom = sharedRoomCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedRoom: String?
+        if isShared {
+            if !trimmedRoom.isEmpty {
+                resolvedRoom = WebDavSyncClient.sanitizeRoomCode(trimmedRoom)
+            } else {
+                let suffix = String(format: "%04d", Int(Date().timeIntervalSince1970) % 10_000)
+                resolvedRoom = "family-\(suffix)"
+            }
+        } else {
+            resolvedRoom = nil
+        }
+
         let ledger = Ledger(
             id: existing?.id ?? 0,
             name: name,
@@ -334,7 +412,10 @@ private struct LedgerEditorSheet: View {
             isDefault: isDefault,
             isArchived: existing?.isArchived ?? false,
             sortOrder: existing?.sortOrder ?? 0,
-            createdAtEpochMs: existing?.createdAtEpochMs ?? 0
+            createdAtEpochMs: existing?.createdAtEpochMs ?? 0,
+            updatedAtEpochMs: existing?.updatedAtEpochMs ?? 0,
+            isShared: isShared,
+            sharedRoomCode: resolvedRoom
         )
         do {
             let saved = try appState.saveLedger(ledger)

@@ -1240,19 +1240,27 @@ struct SaifuCoreTests {
 
         let member = try store.upsertLedgerMember(LedgerMember(ledgerId: 1, name: "伴侣"))
         #expect(store.snapshot.ledgerMembers.contains(where: { $0.id == member.id }))
+        store.archiveLedgerMember(id: member.id, archived: true)
+        #expect(store.snapshot.ledgerMembers.first(where: { $0.id == member.id })?.isArchived == true)
+        store.archiveLedgerMember(id: member.id, archived: false)
+        #expect(store.snapshot.ledgerMembers.first(where: { $0.id == member.id })?.isArchived == false)
 
-        let encrypted = try SnapshotCryptoCodec.encryptSnapshot(store.snapshot, passphrase: "MySecretPass2026!")
+        let encrypted = try store.exportJson(passphrase: "MySecretPass2026!")
         #expect(SnapshotCryptoCodec.isEncryptedEnvelope(encrypted) == true)
         #expect(!encrypted.contains("旅行储备"))
 
-        let decrypted = try SnapshotCryptoCodec.decryptSnapshot(encrypted, passphrase: "MySecretPass2026!")
-        #expect(decrypted.schemaVersion == 5)
-        #expect(decrypted.savingsGoals.count == 1)
-        #expect(decrypted.savingsContributions.count == 1)
-        #expect(decrypted.ledgerMembers.count == 1)
+        let restoredStore = SaifuDataStore(storageURL: nil)
+        try restoredStore.restoreFromJson(encrypted, passphrase: "MySecretPass2026!")
+        #expect(restoredStore.snapshot.schemaVersion == 5)
+        #expect(restoredStore.snapshot.savingsGoals.count == 1)
+        #expect(restoredStore.snapshot.savingsContributions.count == 1)
+        #expect(restoredStore.snapshot.ledgerMembers.count == 1)
 
         #expect(throws: Error.self) {
-            _ = try SnapshotCryptoCodec.decryptSnapshot(encrypted, passphrase: "wrong-password")
+            try restoredStore.restoreFromJson(encrypted, passphrase: "wrong-password")
+        }
+        #expect(throws: Error.self) {
+            try restoredStore.restoreFromJson(encrypted, passphrase: nil)
         }
     }
 }

@@ -12,6 +12,14 @@ struct CurrencyManagementView: View {
     @State private var showingAddSheet = false
     @State private var showingResetConfirm = false
     @State private var errorMessage: String?
+    @State private var fxStatusMessage: String?
+    @State private var fxStatusIsError: Bool = false
+
+    private static let refreshTimeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm"
+        return df
+    }()
 
     private var convertedPreviewCents: Int64 {
         let cents = MoneyFormatter.parseYuanToCents(calcAmountText) ?? 0
@@ -31,7 +39,50 @@ struct CurrencyManagementView: View {
     }
 
     var body: some View {
+        @Bindable var state = appState
+
         List {
+            Section {
+                Button {
+                    refreshRatesNow()
+                } label: {
+                    HStack {
+                        Label(appState.strings.refreshFxNow, systemImage: "arrow.triangle.2.circlepath")
+                            .fontWeight(.semibold)
+                        Spacer()
+                        if appState.isRefreshingExchangeRates {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(appState.isRefreshingExchangeRates)
+
+                Toggle(appState.strings.autoRefreshFxTitle, isOn: $state.autoRefreshExchangeRates)
+
+                if let ts = appState.lastExchangeRateRefreshEpochMs {
+                    LabeledContent("上次在线同步") {
+                        Text(Self.refreshTimeFormatter.string(from: Date(timeIntervalSince1970: Double(ts) / 1000.0)))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if let msg = fxStatusMessage {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: fxStatusIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(fxStatusIsError ? SaifuTheme.expenseColor : SaifuTheme.incomeColor)
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(fxStatusIsError ? SaifuTheme.expenseColor : .secondary)
+                    }
+                }
+            } header: {
+                Text(appState.strings.onlineFxTitle)
+            } footer: {
+                Text("免 API Key 免费实时汇率（主源 ExchangeRate-API，自动容灾回退 Frankfurter / ECB），仅在点击刷新或启用每日自动刷新时发起一次只读查询。")
+            }
+
             Section("快捷汇率换算器") {
                 VStack(spacing: 12) {
                     HStack(spacing: 10) {
@@ -149,6 +200,26 @@ struct CurrencyManagementView: View {
             }
             if !appState.currencyRates.contains(where: { $0.currencyCode == toCode }) {
                 toCode = "CNY"
+            }
+        }
+    }
+
+    private func refreshRatesNow() {
+        fxStatusMessage = nil
+        fxStatusIsError = false
+        Task {
+            do {
+                let res = try await appState.refreshOnlineExchangeRates()
+                let datePart = res.sourceDate.map { " · 基准日 \($0)" } ?? ""
+                await MainActor.run {
+                    fxStatusMessage = "已通过 \(res.providerName) 更新 \(res.updatedCount) 种实时汇率\(datePart)"
+                    fxStatusIsError = false
+                }
+            } catch {
+                await MainActor.run {
+                    fxStatusMessage = error.localizedDescription
+                    fxStatusIsError = true
+                }
             }
         }
     }

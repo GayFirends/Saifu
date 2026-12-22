@@ -22,6 +22,12 @@ struct AddTransactionView: View {
     @State private var note: String = ""
     @State private var selectedTagIds: Set<Int64> = []
     @State private var markPendingReimbursement: Bool = false
+    // Phase 5: Shared Ledger AA Split state
+    @State private var paidByMemberId: Int64? = nil
+    @State private var splitMethod: SplitMethod = .equal
+    @State private var splitParticipantIds: Set<Int64> = []
+    @State private var splitPercentageInputs: [Int64: String] = [:]
+    @State private var splitExactInputs: [Int64: String] = [:]
     @State private var attachmentPaths: [String] = []
     @State private var pickedPhotoItems: [PhotosPickerItem] = []
     @State private var previewAttachmentPath: String?
@@ -57,6 +63,27 @@ struct AddTransactionView: View {
     private var editingDetail: TransactionDetail? {
         guard let tx = editingTransaction else { return nil }
         return appState.allDetails().first(where: { $0.id == tx.id })
+    }
+
+    private var targetLedgerId: Int64 {
+        editingTransaction?.ledgerId ?? appState.activeLedger.id
+    }
+
+    private var targetLedger: Ledger? {
+        appState.ledger(byId: targetLedgerId)
+    }
+
+    private var ledgerActiveMembers: [LedgerMember] {
+        appState.activeMembers(forLedgerId: targetLedgerId)
+    }
+
+    private var currentAmountCents: Int64 {
+        ExpressionEvaluator.evaluateToCents(expression) ?? 0
+    }
+
+    private var shouldShowSplitSection: Bool {
+        guard txType == .expense else { return false }
+        return targetLedger?.isShared == true || ledgerActiveMembers.count >= 2 || paidByMemberId != nil
     }
 
     private var accentColor: Color {
@@ -356,6 +383,11 @@ struct AddTransactionView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
 
+                            // Phase 5: Shared Ledger AA Split Card (Expenses only)
+                            if shouldShowSplitSection {
+                                sharedSplitCard
+                            }
+
                             // Receipt Photo Attachments
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
@@ -530,6 +562,278 @@ struct AddTransactionView: View {
         .saifuMacSheetFrame(width: 500, height: 700)
     }
 
+    private var sharedSplitCard: some View {
+        let members = ledgerActiveMembers
+        let purple = Color(hex: "#7C3AED")
+
+        return VStack(alignment: .leading, spacing: 10) {
+            if members.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "person.2")
+                        .foregroundStyle(purple)
+                    Text("当前共享账本暂无成员，请先在「设置 → 共享账本」添加成员即可启用 AA 分摊。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                HStack {
+                    Label("垫付人与 AA 分摊", systemImage: "person.2")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(purple)
+                    Spacer()
+                    Picker("垫付人", selection: $paidByMemberId) {
+                        Text("不分摊").tag(Optional<Int64>.none)
+                        ForEach(members) { member in
+                            Text("\(member.name) 垫付").tag(Optional<Int64>.some(member.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                }
+
+                if paidByMemberId != nil {
+                    Picker("分摊方式", selection: $splitMethod) {
+                        Text("均摊").tag(SplitMethod.equal)
+                        Text("按比例").tag(SplitMethod.percentage)
+                        Text("自定义金额").tag(SplitMethod.exact)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: splitMethod) { _, newMethod in
+                        seedSplitInputsIfNeeded(for: newMethod, members: members)
+                    }
+
+                    switch splitMethod {
+                    case .equal:
+                        equalSplitEditor(members: members, accent: purple)
+                    case .percentage:
+                        percentageSplitEditor(members: members, accent: purple)
+                    case .exact:
+                        exactSplitEditor(members: members, accent: purple)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(SaifuTheme.cardSurface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func equalSplitEditor(members: [LedgerMember], accent: Color) -> some View {
+        let selectedIds = splitParticipantIds.isEmpty ? Set(members.map(\.id)) : splitParticipantIds
+        let previewSplits = currentAmountCents > 0
+            ? SharedLedgerCalculator.buildEqualSplits(totalCents: currentAmountCents, memberIds: Array(selectedIds))
+            : []
+        let previewByMember = Dictionary(uniqueKeysWithValues: previewSplits.map { ($0.memberId, $0.amountCents) })
+
+        return VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(members) { member in
+                        let isSelected = selectedIds.contains(member.id)
+                        let memberColor = Color(hex: member.avatarColorHex)
+                        Button {
+                            var updated = selectedIds
+                            if updated.contains(member.id) {
+                                if updated.count > 1 {
+                                    updated.remove(member.id)
+                                }
+                            } else {
+                                updated.insert(member.id)
+                            }
+                            splitParticipantIds = updated
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(isSelected ? .white : memberColor)
+                                    .frame(width: 7, height: 7)
+                                Text(member.name)
+                                    .font(.caption.weight(.medium))
+                                if let share = previewByMember[member.id], share > 0 {
+                                    Text(appState.formatCents(share, currencyCode: selectedCurrencyCode))
+                                        .font(.caption2.monospacedDigit())
+                                        .opacity(0.9)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(isSelected ? accent : SaifuTheme.controlFill)
+                            .foregroundStyle(isSelected ? .white : .primary)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            Text("已选 \(selectedIds.count) 位成员均摊（剩余尾差按 1 分精确分配）")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func percentageSplitEditor(members: [LedgerMember], accent: Color) -> some View {
+        let ratios: [Int64: Double] = Dictionary(uniqueKeysWithValues: members.compactMap { member in
+            let raw = (splitPercentageInputs[member.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let val = Double(raw), val > 0 else { return nil }
+            return (member.id, val)
+        })
+        let previewSplits = currentAmountCents > 0
+            ? SharedLedgerCalculator.buildPercentageSplits(totalCents: currentAmountCents, ratiosByMember: ratios)
+            : []
+        let previewByMember = Dictionary(uniqueKeysWithValues: previewSplits.map { ($0.memberId, $0.amountCents) })
+        let totalPct = ratios.values.reduce(0, +)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(members) { member in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color(hex: member.avatarColorHex))
+                        .frame(width: 8, height: 8)
+                    Text(member.name)
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    if let share = previewByMember[member.id], share > 0 {
+                        Text(appState.formatCents(share, currencyCode: selectedCurrencyCode))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    TextField("0", text: Binding(
+                        get: { splitPercentageInputs[member.id] ?? "" },
+                        set: { splitPercentageInputs[member.id] = $0 }
+                    ))
+                    .multilineTextAlignment(.trailing)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .saifuDecimalKeyboard()
+                    .frame(width: 58)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(SaifuTheme.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    Text("%")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack {
+                Text(String(format: "比例合计 %.1f%%（自动归一化）", totalPct))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(totalPct > 0 ? .secondary : SaifuTheme.warningColor)
+                Spacer()
+                Button("均分比例") {
+                    fillEqualPercentages(members: members)
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(accent)
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func exactSplitEditor(members: [LedgerMember], accent: Color) -> some View {
+        let enteredSum: Int64 = members.reduce(0) { acc, member in
+            let raw = splitExactInputs[member.id] ?? ""
+            return acc + max(MoneyFormatter.parseYuanToCents(raw) ?? 0, 0)
+        }
+        let diff = currentAmountCents - enteredSum
+
+        return VStack(alignment: .leading, spacing: 8) {
+            ForEach(members) { member in
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color(hex: member.avatarColorHex))
+                        .frame(width: 8, height: 8)
+                    Text(member.name)
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Text(CurrencyConverter.symbol(for: selectedCurrencyCode, rates: appState.currencyRateMap))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("0.00", text: Binding(
+                        get: { splitExactInputs[member.id] ?? "" },
+                        set: { splitExactInputs[member.id] = $0 }
+                    ))
+                    .multilineTextAlignment(.trailing)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .saifuDecimalKeyboard()
+                    .frame(width: 84)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(SaifuTheme.controlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+            }
+
+            HStack {
+                if currentAmountCents <= 0 {
+                    Text("请先输入账单总金额")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if diff == 0 {
+                    Label("分摊合计已与总金额一致", systemImage: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(SaifuTheme.incomeColor)
+                } else {
+                    Text(diff > 0
+                         ? "还差 \(appState.formatCents(diff, currencyCode: selectedCurrencyCode))"
+                         : "超出 \(appState.formatCents(-diff, currencyCode: selectedCurrencyCode))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(SaifuTheme.warningColor)
+                }
+                Spacer()
+                if currentAmountCents > 0 {
+                    Button("一键均填") {
+                        fillEqualExactAmounts(totalCents: currentAmountCents, members: members)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func seedSplitInputsIfNeeded(for method: SplitMethod, members: [LedgerMember]) {
+        guard !members.isEmpty else { return }
+        switch method {
+        case .equal:
+            if splitParticipantIds.isEmpty {
+                splitParticipantIds = Set(members.map(\.id))
+            }
+        case .percentage:
+            let hasAny = members.contains { !(splitPercentageInputs[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if !hasAny {
+                fillEqualPercentages(members: members)
+            }
+        case .exact:
+            let hasAny = members.contains { !(splitExactInputs[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if !hasAny && currentAmountCents > 0 {
+                fillEqualExactAmounts(totalCents: currentAmountCents, members: members)
+            }
+        }
+    }
+
+    private func fillEqualPercentages(members: [LedgerMember]) {
+        guard !members.isEmpty else { return }
+        let share = 100.0 / Double(members.count)
+        let formatted = share.truncatingRemainder(dividingBy: 1) == 0
+            ? String(format: "%.0f", share)
+            : String(format: "%.1f", share)
+        var next: [Int64: String] = [:]
+        for m in members {
+            next[m.id] = formatted
+        }
+        splitPercentageInputs = next
+    }
+
+    private func fillEqualExactAmounts(totalCents: Int64, members: [LedgerMember]) {
+        let splits = SharedLedgerCalculator.buildEqualSplits(totalCents: totalCents, memberIds: members.map(\.id))
+        var next: [Int64: String] = [:]
+        for s in splits {
+            next[s.memberId] = MoneyFormatter.formatEditableYuan(s.amountCents)
+        }
+        splitExactInputs = next
+    }
+
     private func subCategoryChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
@@ -581,6 +885,26 @@ struct AddTransactionView: View {
             selectedTagIds = Set(tx.tagIds)
             markPendingReimbursement = tx.reimbursementStatus == .pending
             attachmentPaths = tx.attachmentPaths
+            paidByMemberId = tx.paidByMemberId
+            splitMethod = tx.splitMethod ?? .equal
+            if !tx.splits.isEmpty {
+                splitParticipantIds = Set(tx.splits.map(\.memberId))
+                var pctMap: [Int64: String] = [:]
+                var exactMap: [Int64: String] = [:]
+                for s in tx.splits {
+                    if let ratio = s.shareRatio, ratio > 0 {
+                        let pct = ratio * 100.0
+                        pctMap[s.memberId] = pct.truncatingRemainder(dividingBy: 1) == 0
+                            ? String(format: "%.0f", pct)
+                            : String(format: "%.1f", pct)
+                    }
+                    exactMap[s.memberId] = MoneyFormatter.formatEditableYuan(s.amountCents)
+                }
+                splitPercentageInputs = pctMap
+                splitExactInputs = exactMap
+            } else {
+                splitParticipantIds = Set(ledgerActiveMembers.map(\.id))
+            }
         } else {
             txType = initialType
             occurredAt = initialDate
@@ -595,6 +919,12 @@ struct AddTransactionView: View {
             }
             if appState.accounts.count > 1 {
                 selectedToAccountId = appState.accounts[1].id
+            }
+            let members = ledgerActiveMembers
+            splitParticipantIds = Set(members.map(\.id))
+            if targetLedger?.isShared == true, let defaultPayer = members.first?.id {
+                paidByMemberId = defaultPayer
+                splitMethod = .equal
             }
             if let initialPrefill {
                 applySmartPrefill(initialPrefill)
@@ -695,6 +1025,70 @@ struct AddTransactionView: View {
             return .none
         }()
 
+        // Phase 5: Resolve & validate AA split fields
+        var resolvedPaidByMemberId: Int64? = nil
+        var resolvedSplitMethod: SplitMethod? = nil
+        var resolvedSplits: [TransactionSplit] = []
+
+        if txType == .expense {
+            if let payerId = paidByMemberId {
+                let members = ledgerActiveMembers
+                resolvedPaidByMemberId = payerId
+                resolvedSplitMethod = splitMethod
+                switch splitMethod {
+                case .equal:
+                    let participantIds = splitParticipantIds.isEmpty
+                        ? members.map(\.id)
+                        : Array(splitParticipantIds).sorted()
+                    resolvedSplits = SharedLedgerCalculator.buildEqualSplits(
+                        totalCents: cents,
+                        memberIds: participantIds
+                    )
+                case .percentage:
+                    var ratios: [Int64: Double] = [:]
+                    for member in members {
+                        let raw = (splitPercentageInputs[member.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let val = Double(raw), val > 0 {
+                            ratios[member.id] = val
+                        }
+                    }
+                    guard !ratios.isEmpty else {
+                        errorMessage = "请至少为一位成员填写大于 0 的分摊比例"
+                        return
+                    }
+                    resolvedSplits = SharedLedgerCalculator.buildPercentageSplits(
+                        totalCents: cents,
+                        ratiosByMember: ratios
+                    )
+                case .exact:
+                    var items: [TransactionSplit] = []
+                    for member in members {
+                        let raw = (splitExactInputs[member.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if raw.isEmpty { continue }
+                        guard let memberCents = MoneyFormatter.parseYuanToCents(raw) else {
+                            errorMessage = "成员「\(member.name)」的分摊金额格式无效"
+                            return
+                        }
+                        items.append(TransactionSplit(memberId: member.id, amountCents: memberCents))
+                    }
+                    guard !items.isEmpty else {
+                        errorMessage = "请填写各成员的分摊金额"
+                        return
+                    }
+                    if let err = SharedLedgerCalculator.validateSplits(totalCents: cents, splits: items) {
+                        errorMessage = err
+                        return
+                    }
+                    resolvedSplits = items
+                }
+            }
+        } else if let existing = editingTransaction, existing.type == txType {
+            // Preserve existing settlement/refund member attribution when editing non-expense records
+            resolvedPaidByMemberId = existing.paidByMemberId
+            resolvedSplitMethod = existing.splitMethod
+            resolvedSplits = existing.splits
+        }
+
         let tx = SaifuCore.Transaction(
             id: editingTransaction?.id ?? 0,
             ledgerId: editingTransaction?.ledgerId ?? appState.activeLedger.id,
@@ -715,7 +1109,10 @@ struct AddTransactionView: View {
             relatedTransactionId: editingTransaction?.relatedTransactionId,
             recurringRuleId: editingTransaction?.recurringRuleId,
             installmentPlanId: editingTransaction?.installmentPlanId,
-            externalId: editingTransaction?.externalId
+            externalId: editingTransaction?.externalId,
+            paidByMemberId: resolvedPaidByMemberId,
+            splitMethod: resolvedSplitMethod,
+            splits: resolvedSplits
         )
 
         do {
@@ -729,6 +1126,7 @@ struct AddTransactionView: View {
                 selectedTagIds = []
                 markPendingReimbursement = false
                 attachmentPaths = []
+                splitExactInputs = [:]
             }
         } catch {
             errorMessage = error.localizedDescription

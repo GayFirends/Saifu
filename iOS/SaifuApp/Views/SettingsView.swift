@@ -10,6 +10,8 @@ struct SettingsView: View {
     @State private var exportFilename: String = "saifu-backup.json"
     @State private var showingExporter = false
     @State private var showingImporter = false
+    @State private var showingEncryptedExportSheet = false
+    @State private var pendingEncryptedImportRaw: String?
     @State private var alertMessage: String?
 
     private var reminderTimeBinding: Binding<Date> {
@@ -47,6 +49,19 @@ struct SettingsView: View {
                     }
 
                     NavigationLink {
+                        SharedLedgerView(ledgerId: appState.activeLedger.id)
+                    } label: {
+                        LabeledContent {
+                            let members = appState.activeMembers(forLedgerId: appState.activeLedger.id)
+                            Text(appState.activeLedger.isShared ? "已开启 · \(members.count) 人" : "未开启")
+                                .font(.caption)
+                                .foregroundStyle(appState.activeLedger.isShared ? Color(hex: "#7C3AED") : .secondary)
+                        } label: {
+                            Label(appState.strings.sharedLedgerTitle, systemImage: "person.2")
+                        }
+                    }
+
+                    NavigationLink {
                         CurrencyManagementView()
                     } label: {
                         LabeledContent {
@@ -70,11 +85,14 @@ struct SettingsView: View {
                         WebDavSyncView()
                     } label: {
                         LabeledContent {
-                            Text(appState.webDavConfig.isConfigured ? "已配置" : "未配置")
+                            let labelText = appState.webDavConfig.isConfigured
+                                ? (appState.webDavConfig.isE2eeReady ? "已配置 · E2EE" : "已配置")
+                                : "未配置"
+                            Text(labelText)
                                 .font(.caption)
                                 .foregroundStyle(appState.webDavConfig.isConfigured ? SaifuTheme.incomeColor : .secondary)
                         } label: {
-                            Label("WebDAV 云同步", systemImage: "icloud")
+                            Label(appState.strings.webDavTitle, systemImage: "icloud")
                         }
                     }
 
@@ -93,6 +111,21 @@ struct SettingsView: View {
                         Label("预算与发薪日", systemImage: "chart.bar.doc.horizontal")
                     }
                     #endif
+
+                    NavigationLink {
+                        SavingsGoalsView()
+                    } label: {
+                        LabeledContent {
+                            let activeGoals = appState.savingsGoalsSummary.activeGoalCount
+                            if activeGoals > 0 {
+                                Text("\(activeGoals) 个进行中")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(SaifuTheme.incomeColor)
+                            }
+                        } label: {
+                            Label(appState.strings.savingsGoalsTitle, systemImage: "target")
+                        }
+                    }
 
                     NavigationLink {
                         RecurringRulesView()
@@ -165,11 +198,18 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("外观") {
-                    Picker("主题模式", selection: $state.themeMode) {
+                Section(appState.strings.appearanceSection) {
+                    Picker(appState.strings.themeModeTitle, selection: $state.themeMode) {
                         ForEach(ThemeMode.allCases, id: \.self) { mode in
                             Text(mode.displayName).tag(mode)
                         }
+                    }
+
+                    Picker(appState.strings.languageTitle, selection: $state.appLanguage) {
+                        Text(appState.strings.languageSystem).tag(AppLanguage.system)
+                        Text(appState.strings.languageZhCn).tag(AppLanguage.zhCN)
+                        Text(appState.strings.languageEn).tag(AppLanguage.en)
+                        Text(appState.strings.languageJa).tag(AppLanguage.ja)
                     }
                 }
 
@@ -189,9 +229,15 @@ struct SettingsView: View {
                     }
 
                     Button {
+                        showingEncryptedExportSheet = true
+                    } label: {
+                        Label("导出加密 JSON 备份（E2EE）", systemImage: "lock.doc")
+                    }
+
+                    Button {
                         showingImporter = true
                     } label: {
-                        Label("从 JSON 文件恢复备份", systemImage: "square.and.arrow.down")
+                        Label("从 JSON 文件恢复备份（支持明文 / E2EE）", systemImage: "square.and.arrow.down")
                     }
 
                     Button {
@@ -205,7 +251,7 @@ struct SettingsView: View {
                 } header: {
                     Text("数据备份与导出")
                 } footer: {
-                    Text("JSON 备份与 Android 端 Schema v1–v4 完全互通，可直接通过「文件」或「访达」跨端迁移。")
+                    Text("JSON 备份与 Android 端 Schema v1–v5（含存钱目标、共享成员与 E2EE 加密信封）完全互通，可直接通过「文件」或「访达」跨端迁移。")
                 }
 
                 Section("体验数据") {
@@ -218,12 +264,12 @@ struct SettingsView: View {
                 }
 
                 Section("关于财簿") {
-                    LabeledContent("版本", value: "4.2.0 (Phase 4.2)")
+                    LabeledContent("版本", value: "5.0.0 (Phase 5)")
                     LabeledContent("数据契约", value: "Schema v\(BackupSnapshot.currentSchemaVersion)")
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("设置")
+            .navigationTitle(appState.strings.settingsTitle)
             .fileExporter(
                 isPresented: $showingExporter,
                 document: exportDocument ?? SaifuTextDocument(),
@@ -247,13 +293,52 @@ struct SettingsView: View {
                     defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                     do {
                         let raw = try String(contentsOf: url, encoding: .utf8)
-                        try appState.restoreJsonBackup(raw)
-                        alertMessage = "备份恢复成功"
+                        if appState.isEncryptedBackupPayload(raw) {
+                            pendingEncryptedImportRaw = raw
+                        } else {
+                            try appState.restoreJsonBackup(raw)
+                            alertMessage = "备份恢复成功"
+                        }
                     } catch {
                         alertMessage = "恢复失败：\(error.localizedDescription)"
                     }
                 case .failure(let error):
                     alertMessage = "选择文件失败：\(error.localizedDescription)"
+                }
+            }
+            .sheet(isPresented: $showingEncryptedExportSheet) {
+                EncryptedBackupPassphraseSheet(
+                    mode: .export,
+                    initialPassphrase: appState.webDavConfig.isE2eeReady ? appState.webDavConfig.e2eePassphrase : ""
+                ) { secret in
+                    do {
+                        let encryptedJson = try appState.exportJsonBackup(passphrase: secret)
+                        exportDocument = SaifuTextDocument(text: encryptedJson)
+                        exportContentType = .json
+                        exportFilename = "saifu-backup-e2ee-\(dateStamp()).json"
+                        showingExporter = true
+                    } catch {
+                        alertMessage = error.localizedDescription
+                    }
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { pendingEncryptedImportRaw != nil },
+                set: { if !$0 { pendingEncryptedImportRaw = nil } }
+            )) {
+                EncryptedBackupPassphraseSheet(
+                    mode: .decrypt,
+                    initialPassphrase: appState.webDavConfig.isE2eeReady ? appState.webDavConfig.e2eePassphrase : ""
+                ) { secret in
+                    guard let raw = pendingEncryptedImportRaw else { return }
+                    do {
+                        try appState.restoreJsonBackup(raw, passphrase: secret)
+                        pendingEncryptedImportRaw = nil
+                        alertMessage = "加密备份解密并恢复成功"
+                    } catch {
+                        pendingEncryptedImportRaw = nil
+                        alertMessage = "解密恢复失败：\(error.localizedDescription)"
+                    }
                 }
             }
             .alert("提示", isPresented: Binding(
@@ -271,5 +356,114 @@ struct SettingsView: View {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd"
         return fmt.string(from: Date())
+    }
+}
+
+private struct EncryptedBackupPassphraseSheet: View {
+    enum Mode {
+        case export
+        case decrypt
+    }
+
+    @Environment(\.dismiss) private var dismiss
+
+    let mode: Mode
+    let initialPassphrase: String
+    let onConfirm: (String) -> Void
+
+    @State private var secret: String = ""
+    @State private var confirmSecret: String = ""
+    @State private var showSecret: Bool = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        if showSecret {
+                            TextField("加密口令（至少 6 位）", text: $secret)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                        } else {
+                            SecureField("加密口令（至少 6 位）", text: $secret)
+                        }
+                        Button {
+                            showSecret.toggle()
+                        } label: {
+                            Image(systemName: showSecret ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if mode == .export {
+                        if showSecret {
+                            TextField("再次输入加密口令", text: $confirmSecret)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                        } else {
+                            SecureField("再次输入加密口令", text: $confirmSecret)
+                        }
+                    }
+                } header: {
+                    Text(mode == .export ? "设置本地加密口令" : "输入解密口令")
+                } footer: {
+                    Text(mode == .export
+                         ? "使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 本地加密。请妥善保管口令，遗失后无法解密备份文件。"
+                         : "检测到该文件为 SAIFU_E2EE_V1 加密备份信封，请输入导出或同步时使用的口令。")
+                }
+
+                if let err = errorMessage {
+                    Section {
+                        Text(err)
+                            .font(.footnote)
+                            .foregroundStyle(SaifuTheme.expenseColor)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(mode == .export ? "加密 JSON 导出" : "解密 E2EE 备份")
+            .saifuInlineNavigationTitle()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(mode == .export ? "加密并导出" : "解密恢复") {
+                        submit()
+                    }
+                }
+            }
+            .onAppear {
+                if !initialPassphrase.isEmpty {
+                    secret = initialPassphrase
+                    if mode == .export {
+                        confirmSecret = initialPassphrase
+                    }
+                }
+            }
+        }
+        .saifuMacSheetFrame(width: 420, height: 320)
+    }
+
+    private func submit() {
+        guard secret.count >= 6 else {
+            errorMessage = "加密口令长度至少需要 6 位"
+            return
+        }
+        if mode == .export && secret != confirmSecret {
+            errorMessage = "两次输入的口令不一致"
+            return
+        }
+        let chosen = secret
+        dismiss()
+        DispatchQueue.main.async {
+            onConfirm(chosen)
+        }
     }
 }

@@ -100,6 +100,11 @@ enum SaifuTheme {
         case "car": return "car.fill"
         case "pet": return "pawprint.fill"
         case "star": return "star.fill"
+        case "savings", "piggy": return "banknote.fill"
+        case "wishlist", "target", "goal": return "target"
+        case "people", "shared": return "person.2.fill"
+        case "laptop": return "laptopcomputer"
+        case "home": return "house.fill"
         default: return "tag.fill"
         }
     }

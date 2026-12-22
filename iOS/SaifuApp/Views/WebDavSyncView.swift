@@ -10,6 +10,9 @@ struct WebDavSyncView: View {
     @State private var remoteFolder: String = "/Saifu"
     @State private var syncAttachments: Bool = true
     @State private var showPassword: Bool = false
+    @State private var e2eeEnabled: Bool = false
+    @State private var e2eeSecret: String = ""
+    @State private var showE2eePassphrase: Bool = false
 
     @State private var isBusy: Bool = false
     @State private var statusMessage: String?
@@ -30,7 +33,9 @@ struct WebDavSyncView: View {
             password: password,
             remoteFolder: remoteFolder,
             lastSyncEpochMs: appState.webDavConfig.lastSyncEpochMs,
-            syncAttachments: syncAttachments
+            syncAttachments: syncAttachments,
+            e2eeEnabled: e2eeEnabled,
+            e2eePassphrase: e2eeSecret
         )
     }
 
@@ -111,7 +116,55 @@ struct WebDavSyncView: View {
             } header: {
                 Text("WebDAV 服务器配置")
             } footer: {
-                Text("密码使用系统钥匙串加密保存。采用 Schema v4（\(normalizedTargetPreview)）按时间双向增量合并并支持 Tombstone 删改同步，小票图片按 SHA-256 增量同步至 attachments/ 目录，与 Android 端 1:1 互通（兼容 v3 备份）。")
+                Text("密码使用系统钥匙串加密保存。采用 Schema v5（\(normalizedTargetPreview)）按时间双向增量合并并支持 Tombstone 删改同步、存钱目标与共享账本，小票图片按 SHA-256 增量同步至 attachments/ 目录，与 Android 端 1:1 互通（兼容 v4 / v3 备份）。")
+            }
+
+            Section {
+                Toggle(isOn: $e2eeEnabled) {
+                    HStack(spacing: 8) {
+                        Label("启用端到端加密（E2EE）", systemImage: "lock.shield")
+                        if draftConfig.isE2eeReady {
+                            Text("已就绪")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(SaifuTheme.incomeColor.opacity(0.14), in: Capsule())
+                                .foregroundStyle(SaifuTheme.incomeColor)
+                        } else if e2eeEnabled {
+                            Text("需至少 6 位")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(SaifuTheme.warningColor.opacity(0.14), in: Capsule())
+                                .foregroundStyle(SaifuTheme.warningColor)
+                        }
+                    }
+                }
+
+                if e2eeEnabled {
+                    HStack {
+                        if showE2eePassphrase {
+                            TextField("端到端加密口令（至少 6 位）", text: $e2eeSecret)
+                                .autocorrectionDisabled()
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                        } else {
+                            SecureField("端到端加密口令（至少 6 位）", text: $e2eeSecret)
+                        }
+                        Button {
+                            showE2eePassphrase.toggle()
+                        } label: {
+                            Image(systemName: showE2eePassphrase ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } header: {
+                Text(appState.strings.e2eeTitle)
+            } footer: {
+                Text("启用后，本地使用 PBKDF2-HMAC-SHA256（120,000 次迭代）+ AES-256-GCM 加密快照后再上传至云端与共享房间；与 Android 端完全互通。口令仅保存在本机钥匙串，遗失无法恢复云端密文。")
             }
 
             Section("同步操作") {
@@ -194,7 +247,7 @@ struct WebDavSyncView: View {
             }
         }
         .saifuGroupedListStyle()
-        .navigationTitle("WebDAV 云同步")
+        .navigationTitle(appState.strings.webDavTitle)
         .saifuInlineNavigationTitle()
         .onAppear {
             let cfg = appState.webDavConfig
@@ -203,6 +256,8 @@ struct WebDavSyncView: View {
             password = cfg.password
             remoteFolder = cfg.remoteFolder
             syncAttachments = cfg.syncAttachments
+            e2eeEnabled = cfg.e2eeEnabled
+            e2eeSecret = cfg.e2eePassphrase
         }
         .confirmationDialog("确认从云端恢复数据？", isPresented: $showingPullConfirm, titleVisibility: .visible) {
             Button("拉取并覆盖本地数据", role: .destructive) {
@@ -225,6 +280,8 @@ struct WebDavSyncView: View {
                 password = ""
                 remoteFolder = "/Saifu"
                 syncAttachments = true
+                e2eeEnabled = false
+                e2eeSecret = ""
                 statusMessage = "已清除本地 WebDAV 配置"
                 statusIsError = false
             }

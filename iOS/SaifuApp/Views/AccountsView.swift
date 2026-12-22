@@ -20,6 +20,10 @@ struct AccountsView: View {
         appState.installmentSummary
     }
 
+    private var goalsSummary: SavingsGoalsSummary {
+        appState.savingsGoalsSummary
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -84,6 +88,42 @@ struct AccountsView: View {
                     }
                 }
 
+                Section(appState.strings.savingsGoalsTitle) {
+                    NavigationLink {
+                        SavingsGoalsView()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "target")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(SaifuTheme.incomeColor)
+                                    .frame(width: 36, height: 36)
+                                    .background(SaifuTheme.incomeColor.opacity(0.14))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(appState.strings.savingsGoalsTitle)
+                                        .font(.body.weight(.medium))
+                                    if goalsSummary.activeGoalCount > 0 {
+                                        Text("\(goalsSummary.activeGoalCount) 个进行中 · 已存 \(appState.formatBaseCents(goalsSummary.totalSavedCents)) / \(appState.formatBaseCents(goalsSummary.totalTargetCents))")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text(appState.strings.savingsGoalsSubtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            if goalsSummary.activeGoalCount > 0 && goalsSummary.totalTargetCents > 0 {
+                                ProgressView(value: min(max(goalsSummary.overallProgressRatio, 0), 1))
+                                    .tint(SaifuTheme.incomeColor)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
                 Section("分期与信用计划") {
                     NavigationLink {
                         InstallmentsView()
@@ -111,7 +151,7 @@ struct AccountsView: View {
                 }
             }
             .saifuGroupedListStyle()
-            .navigationTitle("资产")
+            .navigationTitle(appState.strings.tabAssets)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showingAddAccount = true } label: {

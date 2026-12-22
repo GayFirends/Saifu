@@ -9,6 +9,7 @@ enum SaifuSection: String, CaseIterable, Identifiable, Hashable {
     case statistics = "统计"
     case accounts = "资产"
     case budget = "预算"
+    case savingsGoals = "存钱目标"
     case recurring = "周期"
     case reimbursement = "报销"
     case settings = "设置"
@@ -22,9 +23,24 @@ enum SaifuSection: String, CaseIterable, Identifiable, Hashable {
         case .statistics: return "chart.pie"
         case .accounts: return "creditcard"
         case .budget: return "chart.bar.doc.horizontal"
+        case .savingsGoals: return "target"
         case .recurring: return "repeat"
         case .reimbursement: return "doc.text.magnifyingglass"
         case .settings: return "gearshape"
+        }
+    }
+
+    func localizedTitle(using strings: SaifuStrings) -> String {
+        switch self {
+        case .ledger: return strings.tabLedger
+        case .calendar: return strings.tabCalendar
+        case .statistics: return strings.tabStats
+        case .accounts: return strings.tabAssets
+        case .budget: return strings.tabBudget
+        case .savingsGoals: return strings.tabSavings
+        case .recurring: return strings.tabRecurring
+        case .reimbursement: return strings.tabReimbursement
+        case .settings: return strings.tabSettings
         }
     }
 }
@@ -33,6 +49,9 @@ enum SaifuSection: String, CaseIterable, Identifiable, Hashable {
 final class SaifuAppState {
     private let store: SaifuDataStore
     private let themeStorageKey = "saifu_theme_mode"
+    private let languageStorageKey = "saifu_app_language"
+    private let autoRefreshFxKey = "saifu_auto_refresh_fx"
+    private let lastFxRefreshKey = "saifu_last_fx_refresh_ms"
     private let reminderEnabledKey = "saifu_daily_reminder_enabled"
     private let reminderHourKey = "saifu_daily_reminder_hour"
     private let reminderMinuteKey = "saifu_daily_reminder_minute"
@@ -64,6 +83,26 @@ final class SaifuAppState {
     var themeMode: ThemeMode {
         didSet { UserDefaults.standard.set(themeMode.rawValue, forKey: themeStorageKey) }
     }
+
+    var appLanguage: AppLanguage {
+        didSet { UserDefaults.standard.set(appLanguage.rawValue, forKey: languageStorageKey) }
+    }
+
+    var autoRefreshExchangeRates: Bool {
+        didSet { UserDefaults.standard.set(autoRefreshExchangeRates, forKey: autoRefreshFxKey) }
+    }
+
+    var lastExchangeRateRefreshEpochMs: Int64? {
+        didSet {
+            if let ts = lastExchangeRateRefreshEpochMs {
+                UserDefaults.standard.set(ts, forKey: lastFxRefreshKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: lastFxRefreshKey)
+            }
+        }
+    }
+
+    var isRefreshingExchangeRates: Bool = false
 
     var dailyReminderEnabled: Bool {
         didSet {
@@ -97,6 +136,10 @@ final class SaifuAppState {
 
         let savedTheme = UserDefaults.standard.string(forKey: themeStorageKey)
         self.themeMode = savedTheme.flatMap(ThemeMode.init(rawValue:)) ?? .system
+        let savedLang = UserDefaults.standard.string(forKey: languageStorageKey)
+        self.appLanguage = savedLang.flatMap(AppLanguage.init(rawValue:)) ?? .system
+        self.autoRefreshExchangeRates = UserDefaults.standard.bool(forKey: autoRefreshFxKey)
+        self.lastExchangeRateRefreshEpochMs = UserDefaults.standard.object(forKey: lastFxRefreshKey) as? Int64
         self.dailyReminderEnabled = UserDefaults.standard.bool(forKey: reminderEnabledKey)
         let savedHour = UserDefaults.standard.object(forKey: reminderHourKey) as? Int
         self.dailyReminderHour = savedHour ?? 21
@@ -125,6 +168,7 @@ final class SaifuAppState {
         }
         syncCreditCardReminders()
         syncWidgetSnapshot()
+        triggerAutoExchangeRateRefreshIfNeeded()
 
         NotificationCenter.default.addObserver(
             forName: .saifuExternalStoreDidChange,
@@ -148,6 +192,14 @@ final class SaifuAppState {
         case .light: return .light
         case .dark: return .dark
         }
+    }
+
+    var effectiveLocale: Locale {
+        SaifuStrings.locale(for: appLanguage)
+    }
+
+    var strings: SaifuStrings {
+        SaifuStrings.strings(for: appLanguage)
     }
 
     func presentQuickAdd(
@@ -654,6 +706,294 @@ final class SaifuAppState {
         afterMutation()
     }
 
+    // MARK: - Phase 5: Online Live Exchange Rate Refresh
+
+    @MainActor
+    @discardableResult
+    func refreshOnlineExchangeRates() async throws -> ExchangeRateRefreshResult {
+        isRefreshingExchangeRates = true
+        defer { isRefreshingExchangeRates = false }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let result = try await ExchangeRateSyncClient.fetchAndMerge(
+            existingRates: store.snapshot.currencyRates,
+            nowEpochMs: nowMs
+        )
+        store.upsertCurrencyRatesBatch(result.mergedRates)
+        lastExchangeRateRefreshEpochMs = result.refreshedAtEpochMs
+        afterMutation()
+        return result
+    }
+
+    func triggerAutoExchangeRateRefreshIfNeeded() {
+        guard autoRefreshExchangeRates, !isRefreshingExchangeRates else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let twentyFourHoursMs: Int64 = 24 * 60 * 60 * 1000
+        if let last = lastExchangeRateRefreshEpochMs, (nowMs - last) < twentyFourHoursMs {
+            return
+        }
+        Task {
+            _ = try? await refreshOnlineExchangeRates()
+        }
+    }
+
+    // MARK: - Phase 5: Savings Goals & Wishlist
+
+    var savingsGoals: [SavingsGoal] {
+        _ = revision
+        let currentId = activeLedger.id
+        return store.snapshot.savingsGoals
+            .filter { $0.ledgerId == currentId }
+            .sorted { lhs, rhs in
+                if lhs.status != rhs.status {
+                    let order: (SavingsGoalStatus) -> Int = { s in
+                        switch s {
+                        case .active: return 0
+                        case .completed: return 1
+                        case .archived: return 2
+                        }
+                    }
+                    return order(lhs.status) < order(rhs.status)
+                }
+                return lhs.id > rhs.id
+            }
+    }
+
+    var savingsGoalProgressList: [SavingsGoalProgress] {
+        _ = revision
+        let accountsById = Dictionary(uniqueKeysWithValues: store.snapshot.accounts.map { ($0.id, $0) })
+        let contributions = store.snapshot.savingsContributions
+        let rates = currencyRateMap
+        return savingsGoals.map { goal in
+            SavingsGoalCalculator.computeProgress(
+                goal: goal,
+                accountsById: accountsById,
+                contributions: contributions,
+                rates: rates
+            )
+        }
+    }
+
+    var savingsGoalsSummary: SavingsGoalsSummary {
+        SavingsGoalCalculator.computeSummary(
+            progressList: savingsGoalProgressList,
+            rates: currencyRateMap,
+            baseCurrencyCode: baseCurrencyCode
+        )
+    }
+
+    func contributions(forGoalId goalId: Int64) -> [SavingsContribution] {
+        _ = revision
+        return SavingsGoalCalculator.recentContributionsForGoal(
+            goalId: goalId,
+            contributions: store.snapshot.savingsContributions
+        )
+    }
+
+    @discardableResult
+    func saveSavingsGoal(_ goal: SavingsGoal) throws -> SavingsGoal {
+        var prepared = goal
+        if prepared.id <= 0 {
+            prepared.ledgerId = activeLedger.id
+        }
+        let saved = try store.upsertSavingsGoal(prepared)
+        afterMutation()
+        return saved
+    }
+
+    func deleteSavingsGoal(id: Int64) {
+        store.deleteSavingsGoal(id: id)
+        afterMutation()
+    }
+
+    @discardableResult
+    func recordSavingsContribution(
+        goalId: Int64,
+        amountCents: Int64,
+        note: String,
+        date: Date = Date()
+    ) throws -> SavingsContribution {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let occurredMs = Int64(date.timeIntervalSince1970 * 1000)
+        let item = SavingsContribution(
+            goalId: goalId,
+            amountCents: amountCents,
+            occurredAtEpochMs: occurredMs,
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            createdAtEpochMs: nowMs,
+            updatedAtEpochMs: nowMs
+        )
+        let created = try store.addSavingsContribution(item)
+        afterMutation()
+        return created
+    }
+
+    func deleteSavingsContribution(id: Int64) {
+        store.deleteSavingsContribution(id: id)
+        afterMutation()
+    }
+
+    func setSavingsGoalStatus(goalId: Int64, status: SavingsGoalStatus) throws {
+        guard var goal = store.snapshot.savingsGoals.first(where: { $0.id == goalId }) else {
+            throw SaifuStoreError.validationFailed("未找到对应存钱目标")
+        }
+        goal.status = status
+        _ = try store.upsertSavingsGoal(goal)
+        afterMutation()
+    }
+
+    // MARK: - Phase 5: Shared Ledgers, Members & AA Splits
+
+    func ledger(byId id: Int64) -> Ledger? {
+        _ = revision
+        return store.snapshot.ledgers.first(where: { $0.id == id })
+    }
+
+    func allMembers(forLedgerId ledgerId: Int64) -> [LedgerMember] {
+        _ = revision
+        return store.snapshot.ledgerMembers
+            .filter { $0.ledgerId == ledgerId }
+            .sorted { lhs, rhs in
+                if lhs.isArchived != rhs.isArchived { return !lhs.isArchived }
+                if lhs.isOwner != rhs.isOwner { return lhs.isOwner }
+                return lhs.id < rhs.id
+            }
+    }
+
+    func activeMembers(forLedgerId ledgerId: Int64) -> [LedgerMember] {
+        allMembers(forLedgerId: ledgerId).filter { !$0.isArchived }
+    }
+
+    func memberBalances(forLedgerId ledgerId: Int64) -> [MemberBalance] {
+        _ = revision
+        guard let ledger = store.snapshot.ledgers.first(where: { $0.id == ledgerId }) else { return [] }
+        return SharedLedgerCalculator.computeMemberBalances(
+            ledger: ledger,
+            members: store.snapshot.ledgerMembers,
+            transactions: store.snapshot.transactions,
+            rates: currencyRateMap
+        )
+    }
+
+    func settlementTransfers(forLedgerId ledgerId: Int64) -> [SettlementTransfer] {
+        guard let ledger = store.snapshot.ledgers.first(where: { $0.id == ledgerId }) else { return [] }
+        let balances = memberBalances(forLedgerId: ledgerId)
+        return SharedLedgerCalculator.computeMinimalSettlements(
+            balances: balances,
+            currencyCode: ledger.baseCurrencyCode
+        )
+    }
+
+    func sharedExpenseStats(forLedgerId ledgerId: Int64) -> (count: Int, totalBaseCents: Int64) {
+        _ = revision
+        guard let ledger = store.snapshot.ledgers.first(where: { $0.id == ledgerId }) else { return (0, 0) }
+        let sharedTxs = store.snapshot.transactions.filter {
+            $0.ledgerId == ledgerId && $0.type == .expense && $0.paidByMemberId != nil
+        }
+        let rates = currencyRateMap
+        let total = sharedTxs.reduce(Int64(0)) { acc, tx in
+            acc + CurrencyConverter.convertCents(
+                amountCents: tx.amountCents,
+                fromCurrency: tx.currencyCode,
+                toCurrency: ledger.baseCurrencyCode,
+                rates: rates
+            )
+        }
+        return (sharedTxs.count, total)
+    }
+
+    @discardableResult
+    func saveLedgerMember(_ member: LedgerMember) throws -> LedgerMember {
+        let saved = try store.upsertLedgerMember(member)
+        afterMutation()
+        return saved
+    }
+
+    func archiveLedgerMember(id: Int64, archived: Bool) {
+        store.archiveLedgerMember(id: id, archived: archived)
+        afterMutation()
+    }
+
+    func deleteLedgerMember(id: Int64) {
+        store.deleteLedgerMember(id: id)
+        afterMutation()
+    }
+
+    func updateSharedLedgerSettings(ledgerId: Int64, isShared: Bool, roomCode: String?) throws {
+        guard var ledger = store.snapshot.ledgers.first(where: { $0.id == ledgerId }) else {
+            throw SaifuStoreError.validationFailed("未找到账本 #\(ledgerId)")
+        }
+        let trimmed = roomCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedCode: String?
+        if isShared {
+            if !trimmed.isEmpty {
+                resolvedCode = WebDavSyncClient.sanitizeRoomCode(trimmed)
+            } else {
+                let suffix = String(format: "%04d", Int(Date().timeIntervalSince1970) % 10_000)
+                resolvedCode = "family-\(ledger.id)-\(suffix)"
+            }
+        } else {
+            resolvedCode = nil
+        }
+        ledger.isShared = isShared
+        ledger.sharedRoomCode = resolvedCode
+        _ = try store.upsertLedger(ledger)
+        afterMutation()
+    }
+
+    func recordSettlementTransfer(
+        ledgerId: Int64,
+        transfer: SettlementTransfer,
+        fromAccountId: Int64? = nil,
+        toAccountId: Int64? = nil
+    ) throws {
+        let activeAccounts = accounts
+        guard activeAccounts.count >= 2 else {
+            throw SaifuStoreError.validationFailed("结算转账需要至少 2 个不同账户（请先在资产页添加账户）")
+        }
+        let sourceId = fromAccountId ?? activeAccounts[0].id
+        let destId = toAccountId ?? activeAccounts.first(where: { $0.id != sourceId })?.id ?? activeAccounts[1].id
+        guard sourceId != destId else {
+            throw SaifuStoreError.validationFailed("转出账户和转入账户不能相同")
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let tx = SaifuCore.Transaction(
+            ledgerId: ledgerId,
+            type: .transfer,
+            amountCents: transfer.amountCents,
+            currencyCode: transfer.currencyCode,
+            categoryId: nil,
+            accountId: sourceId,
+            toAccountId: destId,
+            occurredAtEpochMs: nowMs,
+            note: "成员结算：\(transfer.fromMember.name) → \(transfer.toMember.name)",
+            createdAtEpochMs: nowMs,
+            updatedAtEpochMs: nowMs,
+            paidByMemberId: transfer.fromMember.id,
+            splitMethod: .exact,
+            splits: [TransactionSplit(memberId: transfer.toMember.id, amountCents: transfer.amountCents)]
+        )
+        _ = try store.addTransaction(tx)
+        afterMutation(refreshCardReminders: true)
+    }
+
+    @MainActor
+    func syncSharedLedgerRoom(ledgerId: Int64) async throws -> String {
+        guard let ledger = store.snapshot.ledgers.first(where: { $0.id == ledgerId }) else {
+            throw SaifuStoreError.validationFailed("未找到共享账本")
+        }
+        let report = try await WebDavSyncClient.syncSharedLedgerRoom(
+            config: webDavConfig,
+            ledger: ledger,
+            localFullSnapshot: store.snapshot
+        )
+        if !report.remoteCreatedFresh {
+            store.applyMergedSnapshot(report.mergedFullSnapshot)
+            ensureValidActiveLedger()
+            afterMutation(refreshCardReminders: true)
+        }
+        return report.displayMessage
+    }
+
     @discardableResult
     func importBillItems(
         _ items: [ImportedBillItem],
@@ -867,12 +1207,16 @@ final class SaifuAppState {
         toastMessage = "已加载演示账单数据"
     }
 
-    func exportJsonBackup() throws -> String {
-        try store.exportJson()
+    func exportJsonBackup(passphrase: String? = nil) throws -> String {
+        try store.exportJson(passphrase: passphrase)
     }
 
-    func restoreJsonBackup(_ rawJson: String) throws {
-        try store.restoreFromJson(rawJson)
+    func isEncryptedBackupPayload(_ rawJson: String) -> Bool {
+        SnapshotCryptoCodec.isEncryptedEnvelope(rawJson)
+    }
+
+    func restoreJsonBackup(_ rawJson: String, passphrase: String? = nil) throws {
+        try store.restoreFromJson(rawJson, passphrase: passphrase)
         ensureValidActiveLedger()
         afterMutation(refreshCardReminders: true)
         toastMessage = "备份恢复成功"

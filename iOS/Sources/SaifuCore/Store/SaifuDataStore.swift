@@ -604,6 +604,7 @@ public final class SaifuDataStore {
         }
 
         let result: Ledger
+        sanitized.updatedAtEpochMs = nowMs
         if let idx = snapshot.ledgers.firstIndex(where: { $0.id == sanitized.id && sanitized.id > 0 }) {
             sanitized.createdAtEpochMs = snapshot.ledgers[idx].createdAtEpochMs
             snapshot.ledgers[idx] = sanitized
@@ -857,6 +858,15 @@ public final class SaifuDataStore {
         return sanitized
     }
 
+    public func archiveLedgerMember(id: Int64, archived: Bool) {
+        guard let idx = snapshot.ledgerMembers.firstIndex(where: { $0.id == id }) else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        snapshot.ledgerMembers[idx].isArchived = archived
+        snapshot.ledgerMembers[idx].updatedAtEpochMs = nowMs
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+    }
+
     public func deleteLedgerMember(id: Int64) {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if snapshot.ledgerMembers.contains(where: { $0.id == id }) {
@@ -934,15 +944,24 @@ public final class SaifuDataStore {
 
     // MARK: - Backup & Demo Data
 
-    public func exportJson() throws -> String {
+    public func exportJson(passphrase: String? = nil) throws -> String {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         var copy = snapshot
         copy.schemaVersion = BackupSnapshot.currentSchemaVersion
-        copy.exportedAtEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
+        copy.exportedAtEpochMs = nowMs
+        let trimmedSecret = passphrase?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedSecret.isEmpty {
+            return try SnapshotCryptoCodec.encryptSnapshot(copy, passphrase: trimmedSecret, nowEpochMs: nowMs)
+        }
         return try JsonBackupCodec.encode(copy)
     }
 
-    public func restoreFromJson(_ rawJson: String) throws {
-        let decoded = try JsonBackupCodec.decode(rawJson)
+    public func restoreFromJson(_ rawJson: String, passphrase: String? = nil) throws {
+        let trimmedSecret = passphrase?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let decoded = try SnapshotCryptoCodec.decryptSnapshot(
+            rawJson,
+            passphrase: (trimmedSecret?.isEmpty == false) ? trimmedSecret : nil
+        )
         self.snapshot = decoded
         ensurePhase3Defaults(nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         persistIfNeeded()

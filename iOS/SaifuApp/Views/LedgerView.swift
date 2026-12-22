@@ -466,6 +466,14 @@ struct TransactionRowView: View {
                         rowBadge("已报销", color: SaifuTheme.incomeColor)
                     }
 
+                    if let payerId = detail.transaction.paidByMemberId,
+                       let payer = appState.allMembers(forLedgerId: detail.transaction.ledgerId).first(where: { $0.id == payerId }) {
+                        rowBadge(
+                            detail.transaction.type == .transfer ? "结算 · \(payer.name)" : "AA · \(payer.name)",
+                            color: Color(hex: "#7C3AED")
+                        )
+                    }
+
                     if !detail.transaction.attachmentPaths.isEmpty {
                         Image(systemName: "paperclip")
                             .font(.caption2)

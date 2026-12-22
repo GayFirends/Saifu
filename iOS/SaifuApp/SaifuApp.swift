@@ -21,6 +21,7 @@ struct SaifuApp: App {
             }
             .animation(.easeInOut(duration: 0.2), value: appState.appLock.isLocked)
             .preferredColorScheme(appState.preferredColorScheme)
+            .environment(\.locale, appState.effectiveLocale)
             .tint(SaifuTheme.brandPrimary)
             #if os(macOS)
             .frame(minWidth: 900, minHeight: 620)
@@ -41,6 +42,7 @@ struct SaifuApp: App {
                 case .active:
                     appState.appLock.handleForegroundTransition()
                     appState.reloadFromExternalChange()
+                    appState.triggerAutoExchangeRateRefreshIfNeeded()
                 default:
                     break
                 }
@@ -51,7 +53,7 @@ struct SaifuApp: App {
         #endif
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("记一笔") {
+                Button(appState.strings.quickAdd) {
                     if !appState.appLock.isLocked {
                         appState.presentQuickAdd()
                     }
@@ -65,6 +67,7 @@ struct SaifuApp: App {
             SettingsView()
                 .environment(appState)
                 .preferredColorScheme(appState.preferredColorScheme)
+                .environment(\.locale, appState.effectiveLocale)
                 .tint(SaifuTheme.brandPrimary)
                 .frame(width: 540, height: 560)
         }

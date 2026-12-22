@@ -4,6 +4,8 @@ import SaifuCore
 
 enum WebDavSyncError: LocalizedError {
     case incompleteConfig
+    case e2eePassphraseTooShort
+    case sharedLedgerNotEnabled
     case invalidUrl(String)
     case httpError(Int, String)
     case networkError(String)
@@ -13,6 +15,10 @@ enum WebDavSyncError: LocalizedError {
         switch self {
         case .incompleteConfig:
             return "请先完整填写 WebDAV 服务器地址、用户名和密码"
+        case .e2eePassphraseTooShort:
+            return "已启用端到端加密（E2EE），请填写至少 6 位加密口令"
+        case .sharedLedgerNotEnabled:
+            return "当前账本未开启共享模式"
         case .invalidUrl(let raw):
             return "无效的 WebDAV 地址：\(raw)"
         case .httpError(let code, let detail):
@@ -37,11 +43,13 @@ struct WebDavSyncReport: Sendable {
     let uploadedAttachmentCount: Int
     let downloadedAttachmentCount: Int
     let remoteCreatedFresh: Bool
+    let encrypted: Bool
 
     var displayMessage: String {
+        let lockBadge = encrypted ? " [E2EE 已加密]" : ""
         if remoteCreatedFresh {
             let attPart = uploadedAttachmentCount > 0 ? "，上传图片附件 \(uploadedAttachmentCount) 张" : ""
-            return "云端尚无备份，已初始化上传（\(mergedSnapshot.transactions.count) 笔账单\(attPart)）"
+            return "云端尚无备份，已初始化上传（\(mergedSnapshot.transactions.count) 笔账单\(attPart)）\(lockBadge)"
         }
         var parts: [String] = []
         if mergeSummary.addedFromRemoteCount > 0 {
@@ -63,19 +71,55 @@ struct WebDavSyncReport: Sendable {
             parts.append("下载图片 \(downloadedAttachmentCount) 张")
         }
         if parts.isEmpty {
-            return "双向增量同步完成，数据已是最新（共 \(mergedSnapshot.transactions.count) 笔账单）"
+            return "双向增量同步完成，数据已是最新（共 \(mergedSnapshot.transactions.count) 笔账单）\(lockBadge)"
         }
-        return "双向增量同步完成：" + parts.joined(separator: "，")
+        return "双向增量同步完成：" + parts.joined(separator: "，") + lockBadge
+    }
+}
+
+struct SharedRoomSyncReport: Sendable {
+    let ledgerName: String
+    let roomCode: String
+    let memberCount: Int
+    let transactionCount: Int
+    let mergedFullSnapshot: BackupSnapshot
+    let mergeSummary: SnapshotMergeSummary
+    let remoteCreatedFresh: Bool
+    let encrypted: Bool
+
+    var displayMessage: String {
+        let lockBadge = encrypted ? " [E2EE]" : ""
+        if remoteCreatedFresh {
+            return "共享房间「\(roomCode)」已初始化上传（\(memberCount) 位成员，\(transactionCount) 笔账单）\(lockBadge)"
+        }
+        var parts: [String] = []
+        if mergeSummary.addedFromRemoteCount > 0 {
+            parts.append("拉取新增 \(mergeSummary.addedFromRemoteCount) 条")
+        }
+        if mergeSummary.updatedFromRemoteCount > 0 {
+            parts.append("合并更新 \(mergeSummary.updatedFromRemoteCount) 条")
+        }
+        if mergeSummary.deletedByTombstoneCount > 0 {
+            parts.append("同步删除 \(mergeSummary.deletedByTombstoneCount) 条")
+        }
+        if parts.isEmpty {
+            return "共享房间「\(roomCode)」已是最新（\(memberCount) 位成员，\(transactionCount) 笔账单）\(lockBadge)"
+        }
+        return "共享房间「\(roomCode)」同步完成：" + parts.joined(separator: "，") + lockBadge
     }
 }
 
 /// Native URLSession WebDAV sync client 1:1 compatible with Android's WebDavSyncClient.
-/// Syncs Schema v4 backup to `<serverUrl>/<remoteFolder>/saifu-backup-v4.json` (with v3 fallback)
-/// and content-addressed attachments to `<serverUrl>/<remoteFolder>/attachments/<sha256>.jpg`.
+/// - Schema v5 backup: `<serverUrl>/<remoteFolder>/saifu-backup-v5.json` (with v4/v3 fallback)
+/// - Content-addressed attachments: `<serverUrl>/<remoteFolder>/attachments/<sha256>.jpg`
+/// - Isolated Shared Ledger Room: `<serverUrl>/<remoteFolder>/shared/<roomCode>/saifu-shared-v5.json`
+/// - Optional End-to-End Encryption (E2EE) via `SnapshotCryptoCodec` (PBKDF2-HMAC-SHA256 + AES-256-GCM)
 enum WebDavSyncClient {
-    static let backupFileName = "saifu-backup-v4.json"
-    static let legacyBackupFileName = "saifu-backup-v3.json"
+    static let backupFileName = "saifu-backup-v5.json"
+    static let fallbackBackupFileNames = ["saifu-backup-v5.json", "saifu-backup-v4.json", "saifu-backup-v3.json"]
     static let attachmentsFolderName = "attachments"
+    static let sharedFolderName = "shared"
+    static let sharedRoomFileName = "saifu-shared-v5.json"
 
     private static let session: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -83,6 +127,20 @@ enum WebDavSyncClient {
         cfg.timeoutIntervalForResource = 60
         return URLSession(configuration: cfg)
     }()
+
+    static func sanitizeRoomCode(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var sanitized = ""
+        for ch in trimmed {
+            if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_") {
+                sanitized.append(ch)
+            } else {
+                sanitized.append("-")
+            }
+        }
+        let cleaned = sanitized.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return cleaned.isEmpty ? "default-room" : cleaned
+    }
 
     static func testConnection(config: WebDavConfig) async throws -> String {
         guard config.isConfigured else { throw WebDavSyncError.incompleteConfig }
@@ -104,26 +162,27 @@ enum WebDavSyncClient {
         throw WebDavSyncError.httpError(code, "连接测试失败")
     }
 
-    /// Full Phase 4 bidirectional incremental merge sync + SHA-256 attachment sync.
+    /// Full Phase 5 bidirectional incremental merge sync + SHA-256 attachment sync + optional E2EE.
     static func syncIncremental(
         config: WebDavConfig,
         localSnapshot: BackupSnapshot
     ) async throws -> WebDavSyncReport {
-        guard config.isConfigured else { throw WebDavSyncError.incompleteConfig }
+        try validateConfigForTransfer(config)
         let baseUrl = try normalizedBaseUrl(config.serverUrl)
         let folderSegments = normalizedFolderSegments(config.remoteFolder)
         try await ensureDirectories(baseUrl: baseUrl, segments: folderSegments, config: config)
 
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let preparedLocal = AttachmentStorage.prepareSnapshotWithAttachments(localSnapshot)
-        let remoteJson = try await downloadRemoteJsonIfExists(
+        let remotePayload = try await downloadRemoteJsonIfExists(
             baseUrl: baseUrl,
             folderSegments: folderSegments,
             config: config
         )
 
-        if let remoteJson {
-            let remoteSnapshot = try JsonBackupCodec.decode(remoteJson)
-            let mergeResult = SnapshotMerger.merge(local: preparedLocal, remote: remoteSnapshot)
+        if let remotePayload {
+            let remoteSnapshot = try decodeDownloadedSnapshot(remotePayload, config: config)
+            let mergeResult = SnapshotMerger.merge(local: preparedLocal, remote: remoteSnapshot, nowEpochMs: nowMs)
             var uploadedCount = 0
             var downloadedCount = 0
 
@@ -152,18 +211,24 @@ enum WebDavSyncClient {
             }
 
             let finalSnapshot = AttachmentStorage.prepareSnapshotWithAttachments(mergeResult.mergedSnapshot)
-            let encoded = try JsonBackupCodec.encode(finalSnapshot)
-            try await putBackupJson(baseUrl: baseUrl, folderSegments: folderSegments, jsonContent: encoded, config: config)
+            let encoded = try encodeSnapshotForUpload(finalSnapshot, config: config, nowEpochMs: nowMs)
+            try await putJsonFile(
+                baseUrl: baseUrl,
+                folderSegments: folderSegments,
+                fileName: backupFileName,
+                jsonContent: encoded,
+                config: config
+            )
 
             return WebDavSyncReport(
                 mergedSnapshot: finalSnapshot,
                 mergeSummary: mergeResult.summary,
                 uploadedAttachmentCount: uploadedCount,
                 downloadedAttachmentCount: downloadedCount,
-                remoteCreatedFresh: false
+                remoteCreatedFresh: false,
+                encrypted: config.isE2eeReady
             )
         } else {
-            // Remote has no backup yet -> upload initial Schema v4 snapshot + local attachments
             var uploadedCount = 0
             if config.syncAttachments && !preparedLocal.attachments.isEmpty {
                 let attSegments = folderSegments + [attachmentsFolderName]
@@ -176,15 +241,22 @@ enum WebDavSyncClient {
                     }
                 }
             }
-            let encoded = try JsonBackupCodec.encode(preparedLocal)
-            try await putBackupJson(baseUrl: baseUrl, folderSegments: folderSegments, jsonContent: encoded, config: config)
+            let encoded = try encodeSnapshotForUpload(preparedLocal, config: config, nowEpochMs: nowMs)
+            try await putJsonFile(
+                baseUrl: baseUrl,
+                folderSegments: folderSegments,
+                fileName: backupFileName,
+                jsonContent: encoded,
+                config: config
+            )
 
             return WebDavSyncReport(
                 mergedSnapshot: preparedLocal,
                 mergeSummary: SnapshotMergeSummary(),
                 uploadedAttachmentCount: uploadedCount,
                 downloadedAttachmentCount: 0,
-                remoteCreatedFresh: true
+                remoteCreatedFresh: true,
+                encrypted: config.isE2eeReady
             )
         }
     }
@@ -193,11 +265,12 @@ enum WebDavSyncClient {
         config: WebDavConfig,
         snapshot: BackupSnapshot
     ) async throws -> String {
-        guard config.isConfigured else { throw WebDavSyncError.incompleteConfig }
+        try validateConfigForTransfer(config)
         let baseUrl = try normalizedBaseUrl(config.serverUrl)
         let folderSegments = normalizedFolderSegments(config.remoteFolder)
         try await ensureDirectories(baseUrl: baseUrl, segments: folderSegments, config: config)
 
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let prepared = AttachmentStorage.prepareSnapshotWithAttachments(snapshot)
         var uploadedAttachments = 0
         if config.syncAttachments && !prepared.attachments.isEmpty {
@@ -212,26 +285,33 @@ enum WebDavSyncClient {
             }
         }
 
-        let jsonContent = try JsonBackupCodec.encode(prepared)
-        try await putBackupJson(baseUrl: baseUrl, folderSegments: folderSegments, jsonContent: jsonContent, config: config)
+        let jsonContent = try encodeSnapshotForUpload(prepared, config: config, nowEpochMs: nowMs)
+        try await putJsonFile(
+            baseUrl: baseUrl,
+            folderSegments: folderSegments,
+            fileName: backupFileName,
+            jsonContent: jsonContent,
+            config: config
+        )
         let attSuffix = uploadedAttachments > 0 ? "（同时上传图片 \(uploadedAttachments) 张）" : ""
-        return "已覆盖上传至 \(folderPathDisplay(folderSegments))/\(backupFileName)\(attSuffix)"
+        let lockBadge = config.isE2eeReady ? " [E2EE]" : ""
+        return "已覆盖上传至 \(folderPathDisplay(folderSegments))/\(backupFileName)\(attSuffix)\(lockBadge)"
     }
 
     static func downloadBackupSnapshot(config: WebDavConfig) async throws -> (snapshot: BackupSnapshot, downloadedAttachments: Int) {
-        guard config.isConfigured else { throw WebDavSyncError.incompleteConfig }
+        try validateConfigForTransfer(config)
         let baseUrl = try normalizedBaseUrl(config.serverUrl)
         let folderSegments = normalizedFolderSegments(config.remoteFolder)
 
-        guard let json = try await downloadRemoteJsonIfExists(
+        guard let payload = try await downloadRemoteJsonIfExists(
             baseUrl: baseUrl,
             folderSegments: folderSegments,
             config: config
         ) else {
-            throw WebDavSyncError.httpError(404, "云端尚未找到 \(backupFileName) 或 \(legacyBackupFileName)")
+            throw WebDavSyncError.httpError(404, "云端尚未找到 \(backupFileName) 或历史备份文件")
         }
 
-        let decoded = try JsonBackupCodec.decode(json)
+        let decoded = try decodeDownloadedSnapshot(payload, config: config)
         var downloadedCount = 0
         if config.syncAttachments {
             let attSegments = folderSegments + [attachmentsFolderName]
@@ -255,6 +335,133 @@ enum WebDavSyncClient {
         return (decoded, downloadedCount)
     }
 
+    /// Phase 5: Isolated Shared Ledger Room Sync over WebDAV (`<remoteFolder>/shared/<roomCode>/saifu-shared-v5.json`).
+    static func syncSharedLedgerRoom(
+        config: WebDavConfig,
+        ledger: Ledger,
+        localFullSnapshot: BackupSnapshot
+    ) async throws -> SharedRoomSyncReport {
+        try validateConfigForTransfer(config)
+        guard ledger.isShared else { throw WebDavSyncError.sharedLedgerNotEnabled }
+
+        let safeRoomCode = sanitizeRoomCode(ledger.sharedRoomCode ?? "")
+        let baseUrl = try normalizedBaseUrl(config.serverUrl)
+        let roomSegments = normalizedFolderSegments(config.remoteFolder) + [sharedFolderName, safeRoomCode]
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        let roomFileUrl = buildFileUrl(baseUrl: baseUrl, folderSegments: roomSegments, fileName: sharedRoomFileName)
+        let getReq = makeRequest(url: roomFileUrl, method: "GET", config: config)
+        let (getData, getCode) = try await perform(getReq)
+
+        let remotePayload: String?
+        if getCode == 404 {
+            remotePayload = nil
+        } else if (200...299).contains(getCode) {
+            guard !getData.isEmpty, let str = String(data: getData, encoding: .utf8) else {
+                throw WebDavSyncError.emptyResponse
+            }
+            remotePayload = str
+        } else {
+            throw WebDavSyncError.httpError(getCode, "下载共享房间数据失败")
+        }
+
+        try await ensureDirectories(baseUrl: baseUrl, segments: roomSegments, config: config)
+
+        if let remotePayload {
+            let remoteRoom = try decodeDownloadedSnapshot(remotePayload, config: config)
+            let mergeResult = SharedLedgerCalculator.mergeSharedLedgerSnapshot(
+                localFull: localFullSnapshot,
+                remoteRoom: remoteRoom,
+                ledgerId: ledger.id,
+                nowEpochMs: nowMs
+            )
+            let updatedRoom = SharedLedgerCalculator.extractSharedLedgerSnapshot(
+                fullSnapshot: mergeResult.mergedSnapshot,
+                ledgerId: ledger.id,
+                nowEpochMs: nowMs
+            )
+            let encodedRoom = try encodeSnapshotForUpload(updatedRoom, config: config, nowEpochMs: nowMs)
+            try await putJsonFile(
+                baseUrl: baseUrl,
+                folderSegments: roomSegments,
+                fileName: sharedRoomFileName,
+                jsonContent: encodedRoom,
+                config: config
+            )
+            return SharedRoomSyncReport(
+                ledgerName: ledger.name,
+                roomCode: safeRoomCode,
+                memberCount: updatedRoom.ledgerMembers.filter { !$0.isArchived }.count,
+                transactionCount: updatedRoom.transactions.count,
+                mergedFullSnapshot: mergeResult.mergedSnapshot,
+                mergeSummary: mergeResult.summary,
+                remoteCreatedFresh: false,
+                encrypted: config.isE2eeReady
+            )
+        } else {
+            let roomSnapshot = SharedLedgerCalculator.extractSharedLedgerSnapshot(
+                fullSnapshot: localFullSnapshot,
+                ledgerId: ledger.id,
+                nowEpochMs: nowMs
+            )
+            let encoded = try encodeSnapshotForUpload(roomSnapshot, config: config, nowEpochMs: nowMs)
+            try await putJsonFile(
+                baseUrl: baseUrl,
+                folderSegments: roomSegments,
+                fileName: sharedRoomFileName,
+                jsonContent: encoded,
+                config: config
+            )
+            return SharedRoomSyncReport(
+                ledgerName: ledger.name,
+                roomCode: safeRoomCode,
+                memberCount: roomSnapshot.ledgerMembers.filter { !$0.isArchived }.count,
+                transactionCount: roomSnapshot.transactions.count,
+                mergedFullSnapshot: localFullSnapshot,
+                mergeSummary: SnapshotMergeSummary(),
+                remoteCreatedFresh: true,
+                encrypted: config.isE2eeReady
+            )
+        }
+    }
+
+    // MARK: - E2EE & Validation Helpers
+
+    private static func validateConfigForTransfer(_ config: WebDavConfig) throws {
+        guard config.isConfigured else { throw WebDavSyncError.incompleteConfig }
+        if config.e2eeEnabled && !config.isE2eeReady {
+            throw WebDavSyncError.e2eePassphraseTooShort
+        }
+    }
+
+    private static func encodeSnapshotForUpload(
+        _ snapshot: BackupSnapshot,
+        config: WebDavConfig,
+        nowEpochMs: Int64
+    ) throws -> String {
+        var prepared = snapshot
+        prepared.schemaVersion = BackupSnapshot.currentSchemaVersion
+        prepared.exportedAtEpochMs = nowEpochMs
+        if config.e2eeEnabled {
+            guard config.isE2eeReady else { throw WebDavSyncError.e2eePassphraseTooShort }
+            return try SnapshotCryptoCodec.encryptSnapshot(
+                prepared,
+                passphrase: config.e2eePassphrase,
+                nowEpochMs: nowEpochMs
+            )
+        }
+        return try JsonBackupCodec.encode(prepared)
+    }
+
+    private static func decodeDownloadedSnapshot(
+        _ rawPayload: String,
+        config: WebDavConfig
+    ) throws -> BackupSnapshot {
+        let secret = config.e2eePassphrase
+        let passphrase: String? = secret.isEmpty ? nil : secret
+        return try SnapshotCryptoCodec.decryptSnapshot(rawPayload, passphrase: passphrase)
+    }
+
     // MARK: - Low-Level WebDAV Operations
 
     private static func ensureDirectories(baseUrl: URL, segments: [String], config: WebDavConfig) async throws {
@@ -271,20 +478,21 @@ enum WebDavSyncClient {
         }
     }
 
-    private static func putBackupJson(
+    private static func putJsonFile(
         baseUrl: URL,
         folderSegments: [String],
+        fileName: String,
         jsonContent: String,
         config: WebDavConfig
     ) async throws {
-        let fileUrl = buildFileUrl(baseUrl: baseUrl, folderSegments: folderSegments, fileName: backupFileName)
+        let fileUrl = buildFileUrl(baseUrl: baseUrl, folderSegments: folderSegments, fileName: fileName)
         var putReq = makeRequest(url: fileUrl, method: "PUT", config: config)
         putReq.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         putReq.httpBody = Data(jsonContent.utf8)
 
         let (_, code) = try await perform(putReq)
         guard (200...299).contains(code) else {
-            throw WebDavSyncError.httpError(code, "上传备份文件失败")
+            throw WebDavSyncError.httpError(code, "上传备份文件 \(fileName) 失败")
         }
     }
 
@@ -293,7 +501,7 @@ enum WebDavSyncClient {
         folderSegments: [String],
         config: WebDavConfig
     ) async throws -> String? {
-        for candidate in [backupFileName, legacyBackupFileName] {
+        for candidate in fallbackBackupFileNames {
             let fileUrl = buildFileUrl(baseUrl: baseUrl, folderSegments: folderSegments, fileName: candidate)
             let getReq = makeRequest(url: fileUrl, method: "GET", config: config)
             let (data, code) = try await perform(getReq)
@@ -397,7 +605,7 @@ enum WebDavSyncClient {
         let credentials = "\(config.username.trimmingCharacters(in: .whitespacesAndNewlines)):\(config.password)"
         let encoded = Data(credentials.utf8).base64EncodedString()
         req.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
-        req.setValue("Saifu/4.2 (Apple)", forHTTPHeaderField: "User-Agent")
+        req.setValue("Saifu/5.0 (Apple)", forHTTPHeaderField: "User-Agent")
         return req
     }
 
@@ -416,7 +624,7 @@ enum WebDavSyncClient {
     }
 }
 
-/// Persists WebDAV connection metadata in UserDefaults and password securely in Apple Keychain.
+/// Persists WebDAV connection metadata in UserDefaults and secrets (password + E2EE passphrase) securely in Apple Keychain.
 enum WebDavConfigStore {
     private static let serverUrlKey = "saifu_webdav_server_url"
     private static let usernameKey = "saifu_webdav_username"
@@ -424,10 +632,13 @@ enum WebDavConfigStore {
     private static let lastSyncKey = "saifu_webdav_last_sync_ms"
     private static let syncAttachmentsKey = "saifu_webdav_sync_attachments"
     private static let autoSyncKey = "saifu_webdav_auto_sync"
+    private static let e2eeEnabledKey = "saifu_webdav_e2ee_enabled"
     private static let fallbackPasswordKey = "saifu_webdav_password_fallback"
+    private static let fallbackE2eeKey = "saifu_webdav_e2ee_fallback"
 
     private static let keychainService = "com.saifu.ios.webdav"
-    private static let keychainAccount = "webdav_password"
+    private static let keychainPasswordAccount = "webdav_password"
+    private static let keychainE2eeAccount = "webdav_e2ee_passphrase"
 
     static func loadConfig() -> WebDavConfig {
         let defaults = UserDefaults.standard
@@ -436,14 +647,22 @@ enum WebDavConfigStore {
         let remoteFolder = defaults.string(forKey: remoteFolderKey) ?? "/Saifu"
         let lastSync = defaults.object(forKey: lastSyncKey) as? Int64
         let syncAttachments = defaults.object(forKey: syncAttachmentsKey) as? Bool ?? true
-        let password = readPasswordFromKeychain() ?? defaults.string(forKey: fallbackPasswordKey) ?? ""
+        let e2eeEnabled = defaults.bool(forKey: e2eeEnabledKey)
+        let password = readSecretFromKeychain(account: keychainPasswordAccount)
+            ?? defaults.string(forKey: fallbackPasswordKey)
+            ?? ""
+        let e2eeSecret = readSecretFromKeychain(account: keychainE2eeAccount)
+            ?? defaults.string(forKey: fallbackE2eeKey)
+            ?? ""
         return WebDavConfig(
             serverUrl: serverUrl,
             username: username,
             password: password,
             remoteFolder: remoteFolder,
             lastSyncEpochMs: lastSync,
-            syncAttachments: syncAttachments
+            syncAttachments: syncAttachments,
+            e2eeEnabled: e2eeEnabled,
+            e2eePassphrase: e2eeSecret
         )
     }
 
@@ -454,15 +673,21 @@ enum WebDavConfigStore {
         let folder = config.remoteFolder.trimmingCharacters(in: .whitespacesAndNewlines)
         defaults.set(folder.isEmpty ? "/Saifu" : folder, forKey: remoteFolderKey)
         defaults.set(config.syncAttachments, forKey: syncAttachmentsKey)
+        defaults.set(config.e2eeEnabled, forKey: e2eeEnabledKey)
         if let ts = config.lastSyncEpochMs {
             defaults.set(ts, forKey: lastSyncKey)
         } else {
             defaults.removeObject(forKey: lastSyncKey)
         }
-        if savePasswordToKeychain(config.password) {
+        if saveSecretToKeychain(config.password, account: keychainPasswordAccount) {
             defaults.removeObject(forKey: fallbackPasswordKey)
         } else {
             defaults.set(config.password, forKey: fallbackPasswordKey)
+        }
+        if saveSecretToKeychain(config.e2eePassphrase, account: keychainE2eeAccount) {
+            defaults.removeObject(forKey: fallbackE2eeKey)
+        } else {
+            defaults.set(config.e2eePassphrase, forKey: fallbackE2eeKey)
         }
     }
 
@@ -482,31 +707,34 @@ enum WebDavConfigStore {
         defaults.removeObject(forKey: lastSyncKey)
         defaults.removeObject(forKey: syncAttachmentsKey)
         defaults.removeObject(forKey: autoSyncKey)
+        defaults.removeObject(forKey: e2eeEnabledKey)
         defaults.removeObject(forKey: fallbackPasswordKey)
-        deletePasswordFromKeychain()
+        defaults.removeObject(forKey: fallbackE2eeKey)
+        deleteSecretFromKeychain(account: keychainPasswordAccount)
+        deleteSecretFromKeychain(account: keychainE2eeAccount)
     }
 
     // MARK: - Keychain Helpers
 
-    private static func savePasswordToKeychain(_ password: String) -> Bool {
-        deletePasswordFromKeychain()
-        guard !password.isEmpty else { return true }
+    private static func saveSecretToKeychain(_ secret: String, account: String) -> Bool {
+        deleteSecretFromKeychain(account: account)
+        guard !secret.isEmpty else { return true }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecValueData as String: Data(password.utf8),
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(secret.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
         let status = SecItemAdd(query as CFDictionary, nil)
         return status == errSecSuccess
     }
 
-    private static func readPasswordFromKeychain() -> String? {
+    private static func readSecretFromKeychain(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
@@ -516,11 +744,11 @@ enum WebDavConfigStore {
         return String(data: data, encoding: .utf8)
     }
 
-    private static func deletePasswordFromKeychain() {
+    private static func deleteSecretFromKeychain(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount
+            kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
     }

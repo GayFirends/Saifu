@@ -20,7 +20,7 @@ struct MainTabView: View {
     }
 
     private var primarySidebarSections: [SaifuSection] {
-        [.ledger, .calendar, .statistics, .accounts, .budget]
+        [.ledger, .calendar, .statistics, .accounts, .budget, .savingsGoals]
     }
 
     private var advancedSidebarSections: [SaifuSection] {
@@ -56,28 +56,29 @@ struct MainTabView: View {
     // MARK: - iPhone Compact Shell (Native iOS TabView)
 
     private var compactTabShell: some View {
-        TabView(selection: $selectedTab) {
+        let s = appState.strings
+        return TabView(selection: $selectedTab) {
             LedgerView()
                 .tabItem {
-                    Label("明细", systemImage: "list.bullet.rectangle.portrait")
+                    Label(s.tabLedger, systemImage: "list.bullet.rectangle.portrait")
                 }
                 .tag(SaifuSection.ledger)
 
             StatisticsView()
                 .tabItem {
-                    Label("统计", systemImage: "chart.pie")
+                    Label(s.tabStats, systemImage: "chart.pie")
                 }
                 .tag(SaifuSection.statistics)
 
             AccountsView()
                 .tabItem {
-                    Label("资产", systemImage: "creditcard")
+                    Label(s.tabAssets, systemImage: "creditcard")
                 }
                 .tag(SaifuSection.accounts)
 
             SettingsView()
                 .tabItem {
-                    Label("设置", systemImage: "gearshape")
+                    Label(s.tabSettings, systemImage: "gearshape")
                 }
                 .tag(SaifuSection.settings)
         }
@@ -111,9 +112,19 @@ struct MainTabView: View {
                                 Text(appState.activeLedger.name)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text(appState.baseCurrencyCode)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 4) {
+                                    Text(appState.baseCurrencyCode)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    if appState.activeLedger.isShared {
+                                        Text("共享")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color(hex: "#7C3AED").opacity(0.14), in: Capsule())
+                                            .foregroundStyle(Color(hex: "#7C3AED"))
+                                    }
+                                }
                             }
                             Spacer()
                             Image(systemName: "chevron.up.chevron.down")
@@ -127,13 +138,13 @@ struct MainTabView: View {
 
                 Section("记账") {
                     ForEach(primarySidebarSections) { section in
-                        Label(section.rawValue, systemImage: section.systemImage)
+                        Label(section.localizedTitle(using: appState.strings), systemImage: section.systemImage)
                             .tag(section)
                     }
                 }
                 Section("工具与管理") {
                     ForEach(advancedSidebarSections) { section in
-                        Label(section.rawValue, systemImage: section.systemImage)
+                        Label(section.localizedTitle(using: appState.strings), systemImage: section.systemImage)
                             .badge(section == .reimbursement ? appState.reimbursementSummary.pendingCount : 0)
                             .tag(section)
                     }
@@ -156,6 +167,10 @@ struct MainTabView: View {
             case .budget:
                 NavigationStack {
                     BudgetView()
+                }
+            case .savingsGoals:
+                NavigationStack {
+                    SavingsGoalsView()
                 }
             case .recurring:
                 NavigationStack {
