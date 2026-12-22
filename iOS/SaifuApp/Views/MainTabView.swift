@@ -42,10 +42,13 @@ struct MainTabView: View {
                 compactTabShell
             }
         }
-        .sheet(isPresented: $state.showingAddSheet) {
+        .sheet(isPresented: $state.showingAddSheet, onDismiss: {
+            appState.addSheetPrefill = nil
+        }) {
             AddTransactionView(
                 initialDate: appState.addSheetInitialDate,
-                initialType: appState.addSheetInitialType
+                initialType: appState.addSheetInitialType,
+                initialPrefill: appState.addSheetPrefill
             )
         }
     }

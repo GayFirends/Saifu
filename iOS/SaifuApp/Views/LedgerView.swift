@@ -10,6 +10,8 @@ struct LedgerView: View {
     @State private var showingCalendar = false
     @State private var showingSearch = false
     @State private var showingLedgerManager = false
+    @State private var showingVoiceQuickInput = false
+    @State private var showingReceiptOcr = false
 
     private var summary: LedgerSummary {
         appState.monthlySummary(for: appState.selectedYearMonth)
@@ -108,6 +110,57 @@ struct LedgerView: View {
                                 ProgressView(value: min(budget.usageRatio, 1.0))
                                     .tint(budget.alertLevel == .exceeded ? SaifuTheme.expenseColor : (budget.alertLevel == .warning ? SaifuTheme.warningColor : SaifuTheme.brandPrimary))
                             }
+                        }
+
+                        Divider()
+
+                        HStack(spacing: 10) {
+                            Button {
+                                showingVoiceQuickInput = true
+                            } label: {
+                                Label("语音 / 一句话快记", systemImage: "mic.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(SaifuTheme.brandPrimary.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .foregroundStyle(SaifuTheme.brandPrimary)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                showingReceiptOcr = true
+                            } label: {
+                                Label("扫小票 OCR", systemImage: "doc.viewfinder")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(SaifuTheme.transferColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .foregroundStyle(SaifuTheme.transferColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if let toast = appState.toastMessage {
+                            HStack(spacing: 6) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(SaifuTheme.incomeColor)
+                                Text(toast)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                Spacer()
+                                Button {
+                                    appState.toastMessage = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(SaifuTheme.incomeColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
                     .padding(.vertical, 6)
@@ -254,6 +307,20 @@ struct LedgerView: View {
             }
             .sheet(isPresented: $showingSearch) {
                 SearchView()
+            }
+            .sheet(isPresented: $showingVoiceQuickInput) {
+                VoiceQuickInputSheet(
+                    onFillForm: { prefill in
+                        appState.presentQuickAdd(prefill: prefill)
+                    }
+                )
+            }
+            .sheet(isPresented: $showingReceiptOcr) {
+                ReceiptOcrSheet(
+                    onFillForm: { prefill in
+                        appState.presentQuickAdd(prefill: prefill)
+                    }
+                )
             }
             .sheet(isPresented: $showingLedgerManager) {
                 NavigationStack {

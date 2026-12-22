@@ -45,7 +45,9 @@ final class SaifuAppState {
     var showingAddSheet: Bool = false
     var addSheetInitialDate: Date = Date()
     var addSheetInitialType: TransactionType = .expense
+    var addSheetPrefill: SmartCapturePrefill? = nil
     var pendingDeepLinkType: TransactionType?
+    var csvTemplates: [CustomCsvMappingTemplate] = []
 
     var activeLedgerId: Int64 {
         didSet {
@@ -103,6 +105,7 @@ final class SaifuAppState {
 
         self.webDavConfig = WebDavConfigStore.loadConfig()
         self.webDavAutoSyncEnabled = WebDavConfigStore.loadAutoSyncEnabled()
+        self.csvTemplates = CsvTemplateStore.load()
 
         let savedLedgerId = Int64(UserDefaults.standard.integer(forKey: activeLedgerStorageKey))
         let defaultId = store.snapshot.ledgers.first(where: { $0.isDefault && !$0.isArchived })?.id
@@ -147,9 +150,14 @@ final class SaifuAppState {
         }
     }
 
-    func presentQuickAdd(date: Date = Date(), type: TransactionType = .expense) {
+    func presentQuickAdd(
+        date: Date = Date(),
+        type: TransactionType = .expense,
+        prefill: SmartCapturePrefill? = nil
+    ) {
         addSheetInitialDate = date
-        addSheetInitialType = type
+        addSheetInitialType = prefill?.parsed.type ?? type
+        addSheetPrefill = prefill
         showingAddSheet = true
     }
 
@@ -365,6 +373,28 @@ final class SaifuAppState {
         let end = YearMonthKey(year: year + 1, month: 1).date(day: 1, calendar: cal)
         let startMs = Int64(start.timeIntervalSince1970 * 1000)
         let endMs = Int64(end.timeIntervalSince1970 * 1000)
+        return transactions.filter { $0.occurredAtEpochMs >= startMs && $0.occurredAtEpochMs < endMs }
+    }
+
+    func transactions(inYear year: Int, quarter: Int) -> [SaifuCore.Transaction] {
+        let cal = Calendar.current
+        let safeQ = min(max(quarter, 1), 4)
+        let startMonth = (safeQ - 1) * 3 + 1
+        let start = YearMonthKey(year: year, month: startMonth).date(day: 1, calendar: cal)
+        let endYm = YearMonthKey(year: year, month: startMonth).addingMonths(3)
+        let end = endYm.date(day: 1, calendar: cal)
+        let startMs = Int64(start.timeIntervalSince1970 * 1000)
+        let endMs = Int64(end.timeIntervalSince1970 * 1000)
+        return transactions.filter { $0.occurredAtEpochMs >= startMs && $0.occurredAtEpochMs < endMs }
+    }
+
+    func transactions(from startDate: Date, to endDateInclusive: Date) -> [SaifuCore.Transaction] {
+        let cal = Calendar.current
+        let s0 = cal.startOfDay(for: min(startDate, endDateInclusive))
+        let e0 = cal.startOfDay(for: max(startDate, endDateInclusive))
+        let endExclusive = cal.date(byAdding: .day, value: 1, to: e0) ?? e0
+        let startMs = Int64(s0.timeIntervalSince1970 * 1000)
+        let endMs = Int64(endExclusive.timeIntervalSince1970 * 1000)
         return transactions.filter { $0.occurredAtEpochMs >= startMs && $0.occurredAtEpochMs < endMs }
     }
 
@@ -638,6 +668,123 @@ final class SaifuAppState {
         )
         afterMutation(refreshCardReminders: true)
         return count
+    }
+
+    // MARK: - Phase 4.2: Custom CSV Mapping Templates & Smart Capture Quick Save
+
+    func saveCsvTemplate(_ template: CustomCsvMappingTemplate) {
+        csvTemplates = CsvTemplateStore.upsert(template)
+    }
+
+    func deleteCsvTemplate(id: String) {
+        csvTemplates = CsvTemplateStore.delete(id: id)
+    }
+
+    /// Saves a parsed voice / NLP / OCR transaction into the active ledger,
+    /// preserving currency, date, transfer destination, #tags, attachment, and optional installment plan.
+    @discardableResult
+    func quickSaveParsed(
+        _ parsed: QuickParsedTransaction,
+        overrideAmountCents: Int64? = nil,
+        attachmentPath: String? = nil,
+        createInstallmentPlan: Bool = false
+    ) throws -> String {
+        let amountCents = overrideAmountCents ?? parsed.amountCents
+        guard amountCents > 0 else {
+            throw SaifuStoreError.validationFailed("金额必须大于 0")
+        }
+        guard let primaryAccount = accounts.first(where: { $0.id == parsed.suggestedAccountId }) ?? accounts.first else {
+            throw SaifuStoreError.validationFailed("请先在资产页创建一个账户")
+        }
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let occurredMs = parsed.occurredAtEpochMs ?? nowMs
+        let currency = parsed.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? primaryAccount.currencyCode
+            : parsed.currencyCode.uppercased()
+
+        // Resolve existing tag IDs and auto-create any new #hashtag labels
+        var resolvedTagIds = Set(parsed.suggestedTagIds)
+        for tagName in parsed.suggestedTagNames {
+            let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let existing = tags.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                resolvedTagIds.insert(existing.id)
+            } else {
+                let created = store.upsertTag(Tag(name: trimmed, colorHex: "#0D7A6F"))
+                resolvedTagIds.insert(created.id)
+            }
+        }
+
+        // Optional installment plan creation for phrases like "买电脑 6000 分12期"
+        if createInstallmentPlan,
+           let periods = parsed.installmentPeriods,
+           periods >= 2,
+           parsed.type == .expense {
+            let startDate = CalendarDate.from(date: Date(timeIntervalSince1970: Double(occurredMs) / 1000.0))
+            let firstDue = InstallmentCalculator.dueDateForPeriod(startDateIso: startDate.isoString, periodNumber: 1)
+            let fallbackCatId = parsed.suggestedCategoryId
+                ?? categories.first(where: { $0.type == .expense })?.id
+                ?? 1
+            let plan = InstallmentPlan(
+                ledgerId: activeLedger.id,
+                name: parsed.note.isEmpty ? "分期消费" : parsed.note,
+                accountId: primaryAccount.id,
+                categoryId: fallbackCatId,
+                totalPrincipalCents: amountCents,
+                totalPeriods: periods,
+                completedPeriods: 0,
+                feePerPeriodCents: parsed.installmentFeePerPeriodCents,
+                startDateIso: startDate.isoString,
+                nextDueDateIso: firstDue.isoString,
+                autoPost: true,
+                status: .active,
+                note: parsed.sourceLabel
+            )
+            _ = try store.upsertInstallmentPlan(plan)
+            afterMutation(refreshCardReminders: true)
+            let formatted = formatCents(amountCents, currencyCode: currency)
+            let msg = "已创建 \(periods) 期分期计划「\(plan.name)」（总本金 \(formatted)）"
+            toastMessage = msg
+            return msg
+        }
+
+        let toAccountId: Int64?
+        if parsed.type == .transfer {
+            let dest = accounts.first(where: { $0.id == parsed.suggestedToAccountId && $0.id != primaryAccount.id })
+                ?? accounts.first(where: { $0.id != primaryAccount.id })
+            guard let dest else {
+                throw SaifuStoreError.validationFailed("转账需要至少两个不同账户")
+            }
+            toAccountId = dest.id
+        } else {
+            toAccountId = nil
+        }
+
+        let attachments = attachmentPath.map { [$0] } ?? []
+        let tx = SaifuCore.Transaction(
+            ledgerId: activeLedger.id,
+            type: parsed.type,
+            amountCents: amountCents,
+            currencyCode: currency,
+            categoryId: parsed.type == .transfer ? nil : parsed.suggestedCategoryId,
+            accountId: primaryAccount.id,
+            toAccountId: toAccountId,
+            occurredAtEpochMs: occurredMs,
+            note: parsed.note,
+            createdAtEpochMs: nowMs,
+            updatedAtEpochMs: nowMs,
+            tagIds: Array(resolvedTagIds).sorted(),
+            attachmentPaths: attachments,
+            externalId: parsed.dedupKey
+        )
+        _ = try store.addTransaction(tx)
+        afterMutation(refreshCardReminders: true)
+
+        let formatted = formatCents(amountCents, currencyCode: currency)
+        let msg = "已入账 \(formatted)（\(parsed.note)）"
+        toastMessage = msg
+        return msg
     }
 
     func saveWebDavConfig(_ config: WebDavConfig) {

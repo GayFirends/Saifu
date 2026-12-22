@@ -397,7 +397,7 @@ enum WebDavSyncClient {
         let credentials = "\(config.username.trimmingCharacters(in: .whitespacesAndNewlines)):\(config.password)"
         let encoded = Data(credentials.utf8).base64EncodedString()
         req.setValue("Basic \(encoded)", forHTTPHeaderField: "Authorization")
-        req.setValue("Saifu/4.0 (Apple)", forHTTPHeaderField: "User-Agent")
+        req.setValue("Saifu/4.2 (Apple)", forHTTPHeaderField: "User-Agent")
         return req
     }
 

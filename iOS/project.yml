@@ -25,8 +25,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.saifu.ios
         INFOPLIST_FILE: SaifuApp/Info.plist
-        MARKETING_VERSION: "4.1.0"
-        CURRENT_PROJECT_VERSION: 4
+        MARKETING_VERSION: "4.2.0"
+        CURRENT_PROJECT_VERSION: 5
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         DEVELOPMENT_LANGUAGE: zh-Hans
@@ -45,8 +45,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.saifu.ios.widget
         INFOPLIST_FILE: SaifuWidget/Info.plist
-        MARKETING_VERSION: "4.1.0"
-        CURRENT_PROJECT_VERSION: 4
+        MARKETING_VERSION: "4.2.0"
+        CURRENT_PROJECT_VERSION: 5
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         DEVELOPMENT_LANGUAGE: zh-Hans

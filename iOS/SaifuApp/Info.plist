@@ -17,7 +17,7 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>3.0.0</string>
+    <string>4.2.0</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
@@ -32,11 +32,19 @@
         </dict>
     </array>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>5</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.finance</string>
+    <key>NSCameraUsageDescription</key>
+    <string>用于拍摄购物小票或账单票据，通过设备本地 Vision 引擎识别金额与商户，不上传任何图片。</string>
     <key>NSFaceIDUsageDescription</key>
     <string>用于通过面容 ID 快速解锁财簿，保护您的个人账单隐私。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>用于语音一句话记账，全程使用系统语音识别在本地解析账单。</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>用于从相册选取消费小票或支付截图进行本地 OCR 识别与凭证存档。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>用于将您的语音实时转为记账文本，优先使用设备端离线语音识别。</string>
     <key>UILaunchScreen</key>
     <dict/>
     <key>UISupportedInterfaceOrientations</key>

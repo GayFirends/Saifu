@@ -4,33 +4,94 @@ import SaifuCore
 struct StatisticsView: View {
     @Environment(SaifuAppState.self) private var appState
 
-    enum PeriodScope: String, CaseIterable {
-        case month = "按月"
-        case year = "按年"
-    }
-
-    @State private var scope: PeriodScope = .month
+    @State private var periodMode: ReportPeriodMode = .monthly
     @State private var txType: TransactionType = .expense
     @State private var selectedMonth: YearMonthKey = YearMonthKey.from(date: Date())
+    @State private var selectedQuarterYear: Int = Calendar.current.component(.year, from: Date())
+    @State private var selectedQuarter: Int = ((Calendar.current.component(.month, from: Date()) - 1) / 3) + 1
+    @State private var customStartDate: Date = Calendar.current.date(byAdding: .day, value: -29, to: Date()) ?? Date()
+    @State private var customEndDate: Date = Date()
     @State private var groupByParentCategory: Bool = true
+    @State private var netWorthMonthsCount: Int = 12
+    @State private var heatmapMode: TransactionType = .expense
+
+    private var activeYear: Int {
+        switch periodMode {
+        case .monthly, .yearly:
+            return selectedMonth.year
+        case .quarterly:
+            return selectedQuarterYear
+        case .custom:
+            return Calendar.current.component(.year, from: max(customStartDate, customEndDate))
+        }
+    }
+
+    private var netWorthEndMonth: YearMonthKey {
+        switch periodMode {
+        case .monthly:
+            return selectedMonth
+        case .quarterly:
+            return YearMonthKey(year: selectedQuarterYear, month: min(selectedQuarter * 3, 12))
+        case .yearly:
+            let now = YearMonthKey.from(date: Date())
+            return selectedMonth.year == now.year ? now : YearMonthKey(year: selectedMonth.year, month: 12)
+        case .custom:
+            return YearMonthKey.from(date: max(customStartDate, customEndDate))
+        }
+    }
+
+    private var periodTransactions: [SaifuCore.Transaction] {
+        switch periodMode {
+        case .monthly:
+            return appState.transactions(in: selectedMonth)
+        case .quarterly:
+            return appState.transactions(inYear: selectedQuarterYear, quarter: selectedQuarter)
+        case .yearly:
+            return appState.transactions(inYear: selectedMonth.year)
+        case .custom:
+            return appState.transactions(from: customStartDate, to: customEndDate)
+        }
+    }
 
     private var report: StatisticsReport {
-        switch scope {
-        case .month:
+        switch periodMode {
+        case .monthly:
             return LedgerAnalytics.buildMonthlyStatistics(
                 yearMonth: selectedMonth,
                 type: txType,
-                transactions: appState.transactions(in: selectedMonth),
+                transactions: periodTransactions,
                 categories: appState.allCategories,
                 groupByParentCategory: groupByParentCategory,
                 baseCurrencyCode: appState.baseCurrencyCode,
                 rates: appState.currencyRateMap
             )
-        case .year:
+        case .quarterly:
+            return LedgerAnalytics.buildQuarterlyStatistics(
+                year: selectedQuarterYear,
+                quarter: selectedQuarter,
+                type: txType,
+                transactions: periodTransactions,
+                categories: appState.allCategories,
+                groupByParentCategory: groupByParentCategory,
+                baseCurrencyCode: appState.baseCurrencyCode,
+                rates: appState.currencyRateMap
+            )
+        case .yearly:
             return LedgerAnalytics.buildYearlyStatistics(
                 year: selectedMonth.year,
                 type: txType,
-                transactions: appState.transactions(inYear: selectedMonth.year),
+                transactions: periodTransactions,
+                categories: appState.allCategories,
+                groupByParentCategory: groupByParentCategory,
+                baseCurrencyCode: appState.baseCurrencyCode,
+                rates: appState.currencyRateMap
+            )
+        case .custom:
+            return LedgerAnalytics.buildRangeStatistics(
+                startDate: customStartDate,
+                endDateInclusive: customEndDate,
+                type: txType,
+                transactions: periodTransactions,
                 categories: appState.allCategories,
                 groupByParentCategory: groupByParentCategory,
                 baseCurrencyCode: appState.baseCurrencyCode,
@@ -39,79 +100,175 @@ struct StatisticsView: View {
         }
     }
 
+    private var sankeyData: CashFlowSankeyData {
+        LedgerAnalytics.buildCashFlowSankey(
+            transactions: periodTransactions,
+            categories: appState.allCategories,
+            maxCategories: 6,
+            baseCurrencyCode: appState.baseCurrencyCode,
+            rates: appState.currencyRateMap
+        )
+    }
+
+    private var netWorthPoints: [NetWorthPoint] {
+        LedgerAnalytics.buildNetWorthTrend(
+            accounts: appState.accounts,
+            allTransactions: appState.allTransactions,
+            endYearMonth: netWorthEndMonth,
+            monthsCount: netWorthMonthsCount,
+            baseCurrencyCode: appState.baseCurrencyCode,
+            rates: appState.currencyRateMap
+        )
+    }
+
+    private var heatmapData: AnnualHeatmapData {
+        LedgerAnalytics.buildAnnualHeatmap(
+            year: activeYear,
+            transactions: appState.transactions(inYear: activeYear),
+            baseCurrencyCode: appState.baseCurrencyCode,
+            rates: appState.currencyRateMap
+        )
+    }
+
     private var accentColor: Color {
         txType == .expense ? SaifuTheme.expenseColor : SaifuTheme.incomeColor
+    }
+
+    private var periodTitle: String {
+        switch periodMode {
+        case .monthly:
+            return selectedMonth.displayTitle
+        case .quarterly:
+            let startM = (selectedQuarter - 1) * 3 + 1
+            return "\(selectedQuarterYear)年 Q\(selectedQuarter)（\(startM)–\(startM + 2)月）"
+        case .yearly:
+            return "\(selectedMonth.year)年"
+        case .custom:
+            let fmt = DateFormatter()
+            fmt.dateFormat = "yyyy/MM/dd"
+            let s = min(customStartDate, customEndDate)
+            let e = max(customStartDate, customEndDate)
+            return "\(fmt.string(from: s)) – \(fmt.string(from: e))"
+        }
+    }
+
+    private var averageLabel: String {
+        switch periodMode {
+        case .monthly, .custom:
+            return "日均 \(appState.formatBaseCents(report.averageCents))"
+        case .quarterly, .yearly:
+            return "月均 \(appState.formatBaseCents(report.averageCents))"
+        }
+    }
+
+    private var trendSectionTitle: String {
+        switch periodMode {
+        case .monthly: return "每日趋势"
+        case .quarterly: return "季度各月趋势"
+        case .yearly: return "全年各月趋势"
+        case .custom: return "自定义区间趋势"
+        }
     }
 
     var body: some View {
         NavigationStack {
             List {
+                // 1. Report Period & Filter Controls
                 Section {
                     VStack(spacing: 12) {
-                        HStack(spacing: 10) {
-                            Picker("周期", selection: $scope) {
-                                ForEach(PeriodScope.allCases, id: \.self) { s in
-                                    Text(s.rawValue).tag(s)
-                                }
+                        Picker("周期", selection: $periodMode) {
+                            ForEach(ReportPeriodMode.allCases, id: \.self) { mode in
+                                Text(mode.displayName).tag(mode)
                             }
-                            .pickerStyle(.segmented)
+                        }
+                        .pickerStyle(.segmented)
 
+                        HStack(spacing: 10) {
                             Picker("类型", selection: $txType) {
                                 Text("支出").tag(TransactionType.expense)
                                 Text("收入").tag(TransactionType.income)
                             }
                             .pickerStyle(.segmented)
+
+                            Picker("层级", selection: $groupByParentCategory) {
+                                Text("一级汇总").tag(true)
+                                Text("二级明细").tag(false)
+                            }
+                            .pickerStyle(.segmented)
                         }
 
-                        Picker("分类层级", selection: $groupByParentCategory) {
-                            Text("一级分类汇总").tag(true)
-                            Text("二级分类明细").tag(false)
-                        }
-                        .pickerStyle(.segmented)
-
-                        HStack {
-                            Button {
-                                selectedMonth = scope == .month
-                                    ? selectedMonth.addingMonths(-1)
-                                    : YearMonthKey(year: selectedMonth.year - 1, month: selectedMonth.month)
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(width: 28, height: 28)
-                                    .background(SaifuTheme.subtleFill)
-                                    .clipShape(Circle())
+                        if periodMode == .custom {
+                            VStack(spacing: 8) {
+                                HStack(spacing: 10) {
+                                    DatePicker("起", selection: $customStartDate, displayedComponents: .date)
+                                        .labelsHidden()
+                                    Text("至")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    DatePicker("止", selection: $customEndDate, displayedComponents: .date)
+                                        .labelsHidden()
+                                }
+                                HStack(spacing: 8) {
+                                    quickRangeChip("近30天") {
+                                        customEndDate = Date()
+                                        customStartDate = Calendar.current.date(byAdding: .day, value: -29, to: customEndDate) ?? customEndDate
+                                    }
+                                    quickRangeChip("近90天") {
+                                        customEndDate = Date()
+                                        customStartDate = Calendar.current.date(byAdding: .day, value: -89, to: customEndDate) ?? customEndDate
+                                    }
+                                    quickRangeChip("今年以来") {
+                                        let now = Date()
+                                        let year = Calendar.current.component(.year, from: now)
+                                        customEndDate = now
+                                        customStartDate = Calendar.current.date(from: DateComponents(year: year, month: 1, day: 1)) ?? now
+                                    }
+                                    Spacer()
+                                    Text(averageLabel)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                            .buttonStyle(.plain)
+                        } else {
+                            HStack {
+                                Button {
+                                    shiftPeriod(by: -1)
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(width: 28, height: 28)
+                                        .background(SaifuTheme.subtleFill)
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
 
-                            Spacer()
-                            VStack(spacing: 2) {
-                                Text(scope == .month ? selectedMonth.displayTitle : "\(selectedMonth.year)年")
-                                    .font(.headline)
-                                Text(scope == .month
-                                     ? "日均 \(appState.formatBaseCents(report.averageCents))"
-                                     : "月均 \(appState.formatBaseCents(report.averageCents))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
+                                Spacer()
+                                VStack(spacing: 2) {
+                                    Text(periodTitle)
+                                        .font(.headline)
+                                    Text(averageLabel)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
 
-                            Button {
-                                selectedMonth = scope == .month
-                                    ? selectedMonth.addingMonths(1)
-                                    : YearMonthKey(year: selectedMonth.year + 1, month: selectedMonth.month)
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(width: 28, height: 28)
-                                    .background(SaifuTheme.subtleFill)
-                                    .clipShape(Circle())
+                                Button {
+                                    shiftPeriod(by: 1)
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(width: 28, height: 28)
+                                        .background(SaifuTheme.subtleFill)
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.vertical, 4)
                 }
 
+                // 2. Category Donut
                 Section(groupByParentCategory ? "分类占比（一级汇总）" : "分类占比（二级明细）") {
                     DonutChartView(
                         stats: report.categoryStats,
@@ -122,7 +279,8 @@ struct StatisticsView: View {
                     )
                 }
 
-                Section(scope == .month ? "每日趋势" : "每月趋势") {
+                // 3. Trend Bar Chart
+                Section(trendSectionTitle) {
                     TrendBarChartView(
                         buckets: report.trendBuckets,
                         barColor: accentColor,
@@ -131,6 +289,71 @@ struct StatisticsView: View {
                     )
                 }
 
+                // 4. Phase 4.2: Cash Flow Sankey Diagram
+                Section("现金流桑基图（\(periodMode.displayName)）") {
+                    CashFlowSankeyChartView(
+                        data: sankeyData,
+                        currencyCode: appState.baseCurrencyCode,
+                        rates: appState.currencyRateMap
+                    )
+                }
+
+                // 5. Phase 4.2: Multi-Month Net Worth Trend
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("月末净资产与资产负债走势")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("跨度", selection: $netWorthMonthsCount) {
+                                Text("近6月").tag(6)
+                                Text("近12月").tag(12)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 132)
+                        }
+
+                        NetWorthTrendChartView(
+                            points: netWorthPoints,
+                            currencyCode: appState.baseCurrencyCode,
+                            rates: appState.currencyRateMap
+                        )
+                    }
+                    .padding(.vertical, 2)
+                } header: {
+                    Text("净资产走势（跨账本账户汇总）")
+                }
+
+                // 6. Phase 4.2: Annual Calendar Heatmap
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("\(activeYear) 年每日收支强度")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Picker("热力维度", selection: $heatmapMode) {
+                                Text("支出").tag(TransactionType.expense)
+                                Text("收入").tag(TransactionType.income)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 120)
+                        }
+
+                        AnnualHeatmapChartView(
+                            data: heatmapData,
+                            mode: heatmapMode,
+                            currencyCode: appState.baseCurrencyCode,
+                            rates: appState.currencyRateMap
+                        )
+                    }
+                    .padding(.vertical, 2)
+                } header: {
+                    Text("年度收支日历热力图")
+                }
+
+                // 7. Category Ranking
                 Section("分类排行（共 \(report.transactionCount) 笔）") {
                     if report.categoryStats.isEmpty {
                         ContentUnavailableView {
@@ -182,5 +405,33 @@ struct StatisticsView: View {
                 }
             }
         }
+    }
+
+    private func shiftPeriod(by delta: Int) {
+        switch periodMode {
+        case .monthly:
+            selectedMonth = selectedMonth.addingMonths(delta)
+        case .quarterly:
+            let totalQ = selectedQuarterYear * 4 + (selectedQuarter - 1) + delta
+            selectedQuarterYear = totalQ / 4
+            selectedQuarter = (totalQ % 4) + 1
+            if selectedQuarter < 1 {
+                selectedQuarter += 4
+                selectedQuarterYear -= 1
+            }
+        case .yearly:
+            selectedMonth = YearMonthKey(year: selectedMonth.year + delta, month: selectedMonth.month)
+        case .custom:
+            break
+        }
+    }
+
+    private func quickRangeChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(SaifuTheme.controlFill, in: Capsule())
+            .buttonStyle(.plain)
     }
 }

@@ -126,6 +126,7 @@ struct QuickPhraseBookkeepingIntent: AppIntent {
         let ledger = SaifuIntentStoreHelper.resolveActiveLedger(in: store)
         let activeCategories = store.snapshot.categories.filter { !$0.isArchived }
         let activeAccounts = store.snapshot.accounts.filter { !$0.isArchived }
+        let activeTags = store.snapshot.tags.filter { !$0.isArchived }
 
         guard let defaultAccount = activeAccounts.first else {
             let msg = "未找到可用账户，请先在财簿中创建账户。"
@@ -137,34 +138,93 @@ struct QuickPhraseBookkeepingIntent: AppIntent {
             phrase: phrase,
             categories: activeCategories,
             accounts: activeAccounts,
-            nowEpochMs: nowMs
+            source: .shortcutIntent,
+            nowEpochMs: nowMs,
+            tags: activeTags,
+            currencyRates: store.snapshot.currencyRates
         ) else {
             let msg = "未在「\(phrase)」中识别到有效金额，请尝试如「午饭 35 微信」。"
             return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
         }
 
         let account = activeAccounts.first(where: { $0.id == parsed.suggestedAccountId }) ?? defaultAccount
+        let effectiveCurrency = parsed.currencyCode.isEmpty ? account.currencyCode : parsed.currencyCode
+        let occurredMs = parsed.occurredAtEpochMs ?? nowMs
+
+        var resolvedTagIds = Set(parsed.suggestedTagIds)
+        for name in parsed.suggestedTagNames where !name.isEmpty {
+            if let existing = activeTags.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                resolvedTagIds.insert(existing.id)
+            } else {
+                let created = store.upsertTag(Tag(name: name, colorHex: "#0D7A6F"))
+                resolvedTagIds.insert(created.id)
+            }
+        }
+
+        let ratesMap = Dictionary(
+            uniqueKeysWithValues: store.snapshot.currencyRates.map { ($0.currencyCode.uppercased(), $0) }
+        )
+        let formatted = CurrencyConverter.formatCents(parsed.amountCents, currencyCode: effectiveCurrency, rates: ratesMap)
+
+        if let periods = parsed.installmentPeriods, periods >= 2, parsed.type == .expense {
+            let startDate = CalendarDate.from(date: Date(timeIntervalSince1970: Double(occurredMs) / 1000.0))
+            let firstDue = InstallmentCalculator.dueDateForPeriod(startDateIso: startDate.isoString, periodNumber: 1)
+            let fallbackCat = parsed.suggestedCategoryId
+                ?? activeCategories.first(where: { $0.type == .expense && $0.parentId == nil })?.id
+                ?? 1
+            let plan = InstallmentPlan(
+                ledgerId: ledger.id,
+                name: parsed.note.isEmpty ? "分期消费" : parsed.note,
+                accountId: account.id,
+                categoryId: fallbackCat,
+                totalPrincipalCents: parsed.amountCents,
+                totalPeriods: periods,
+                feePerPeriodCents: parsed.installmentFeePerPeriodCents,
+                startDateIso: startDate.isoString,
+                nextDueDateIso: firstDue.isoString,
+                autoPost: true,
+                status: .active,
+                note: parsed.sourceLabel
+            )
+            _ = try store.upsertInstallmentPlan(plan)
+            SaifuIntentStoreHelper.publishUpdates(store: store, ledger: ledger)
+            let msg = "已在「\(ledger.name)」创建 \(periods) 期分期计划「\(plan.name)」（\(formatted)）"
+            return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
+        }
+
+        let toAccountId: Int64?
+        if parsed.type == .transfer {
+            toAccountId = activeAccounts.first(where: { $0.id == parsed.suggestedToAccountId && $0.id != account.id })?.id
+                ?? activeAccounts.first(where: { $0.id != account.id })?.id
+        } else {
+            toAccountId = nil
+        }
+
         let tx = Transaction(
             ledgerId: ledger.id,
             type: parsed.type,
             amountCents: parsed.amountCents,
-            currencyCode: account.currencyCode,
-            categoryId: parsed.suggestedCategoryId,
+            currencyCode: effectiveCurrency,
+            categoryId: parsed.type == .transfer ? nil : parsed.suggestedCategoryId,
             accountId: account.id,
-            occurredAtEpochMs: nowMs,
+            toAccountId: toAccountId,
+            occurredAtEpochMs: occurredMs,
             note: parsed.note,
             createdAtEpochMs: nowMs,
             updatedAtEpochMs: nowMs,
+            tagIds: Array(resolvedTagIds).sorted(),
             externalId: parsed.dedupKey
         )
         _ = try store.addTransaction(tx)
         SaifuIntentStoreHelper.publishUpdates(store: store, ledger: ledger)
 
-        let ratesMap = Dictionary(
-            uniqueKeysWithValues: store.snapshot.currencyRates.map { ($0.currencyCode.uppercased(), $0) }
-        )
-        let formatted = CurrencyConverter.formatCents(parsed.amountCents, currencyCode: account.currencyCode, rates: ratesMap)
-        let typeLabel = parsed.type == .income ? "收入" : "支出"
+        let typeLabel: String
+        switch parsed.type {
+        case .income: typeLabel = "收入"
+        case .transfer: typeLabel = "转账"
+        case .refund: typeLabel = "退款"
+        case .expense: typeLabel = "支出"
+        }
         let msg = "已在「\(ledger.name)」记录\(typeLabel) \(formatted)（\(parsed.suggestedCategoryName) · \(account.name)）"
         return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
     }

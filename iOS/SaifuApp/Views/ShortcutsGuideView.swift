@@ -14,29 +14,66 @@ struct ShortcutsGuideView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("如：瑞幸咖啡 19.9 微信 / 收到工资 15000 银行卡", text: $phraseInput)
+                    TextField("如：昨天午饭 35 微信 #出差 / 星巴克 $5.8 信用卡 / 从储蓄卡转到微信 2000", text: $phraseInput)
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: phraseInput) { _, newValue in
                             previewResult = QuickBookkeepingParser.parseQuickPhrase(
                                 phrase: newValue,
                                 categories: appState.allCategories,
-                                accounts: appState.accounts
+                                accounts: appState.accounts,
+                                tags: appState.tags,
+                                currencyRates: appState.currencyRates
                             )
                         }
 
                     if let parsed = previewResult {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("\(parsed.type == .income ? "收入" : "支出") · \(parsed.suggestedCategoryName) · \(parsed.suggestedAccountName)")
-                                    .font(.subheadline.weight(.medium))
-                                Text("备注：\(parsed.note)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    let typeTitle: String = {
+                                        switch parsed.type {
+                                        case .income: return "收入"
+                                        case .transfer: return "转账"
+                                        case .refund: return "退款"
+                                        case .expense: return "支出"
+                                        }
+                                    }()
+                                    let detailLine = parsed.type == .transfer
+                                        ? "\(typeTitle) · \(parsed.suggestedAccountName) → \(parsed.suggestedToAccountName)"
+                                        : "\(typeTitle) · \(parsed.suggestedCategoryName) · \(parsed.suggestedAccountName)"
+                                    Text(detailLine)
+                                        .font(.subheadline.weight(.medium))
+                                    Text("备注：\(parsed.note)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                let amtColor: Color = parsed.type == .income ? SaifuTheme.incomeColor : (parsed.type == .transfer ? SaifuTheme.transferColor : SaifuTheme.expenseColor)
+                                Text(appState.formatCents(parsed.amountCents, currencyCode: parsed.currencyCode))
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(amtColor)
                             }
-                            Spacer()
-                            Text(appState.formatBaseCents(parsed.amountCents))
-                                .font(.headline.monospacedDigit())
-                                .foregroundStyle(parsed.type == .income ? SaifuTheme.incomeColor : SaifuTheme.expenseColor)
+
+                            if !parsed.suggestedTagNames.isEmpty || (parsed.installmentPeriods ?? 0) >= 2 {
+                                HStack(spacing: 6) {
+                                    ForEach(parsed.suggestedTagNames, id: \.self) { tagName in
+                                        Text("#\(tagName)")
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(SaifuTheme.brandPrimary.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(SaifuTheme.brandPrimary)
+                                    }
+                                    if let periods = parsed.installmentPeriods, periods >= 2 {
+                                        Text("分 \(periods) 期")
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(SaifuTheme.warningColor.opacity(0.16), in: Capsule())
+                                            .foregroundStyle(SaifuTheme.warningColor)
+                                    }
+                                }
+                            }
                         }
                         .padding(10)
                         .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
@@ -148,28 +185,12 @@ struct ShortcutsGuideView: View {
     }
 
     private func saveParsedPhrase(_ parsed: QuickParsedTransaction) {
-        guard let account = appState.accounts.first(where: { $0.id == parsed.suggestedAccountId })
-                ?? appState.accounts.first else {
-            feedbackMessage = "请先在资产页创建一个账户"
-            return
-        }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let tx = SaifuCore.Transaction(
-            ledgerId: appState.activeLedger.id,
-            type: parsed.type,
-            amountCents: parsed.amountCents,
-            currencyCode: account.currencyCode,
-            categoryId: parsed.suggestedCategoryId,
-            accountId: account.id,
-            occurredAtEpochMs: nowMs,
-            note: parsed.note,
-            createdAtEpochMs: nowMs,
-            updatedAtEpochMs: nowMs,
-            externalId: parsed.dedupKey
-        )
         do {
-            try appState.saveTransaction(tx)
-            feedbackMessage = "已成功入账：\(appState.formatCents(parsed.amountCents, currencyCode: account.currencyCode))（\(parsed.note)）"
+            let msg = try appState.quickSaveParsed(
+                parsed,
+                createInstallmentPlan: (parsed.installmentPeriods ?? 0) >= 2
+            )
+            feedbackMessage = msg
             phraseInput = ""
             previewResult = nil
         } catch {

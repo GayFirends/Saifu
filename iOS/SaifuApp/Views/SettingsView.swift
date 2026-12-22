@@ -63,7 +63,7 @@ struct SettingsView: View {
                     NavigationLink {
                         BillImportView()
                     } label: {
-                        Label("微信 / 支付宝账单导入", systemImage: "doc.text.viewfinder")
+                        Label("多源账单导入（CSV / PDF）", systemImage: "doc.text.viewfinder")
                     }
 
                     NavigationLink {
@@ -218,7 +218,7 @@ struct SettingsView: View {
                 }
 
                 Section("关于财簿") {
-                    LabeledContent("版本", value: "4.1.0 (Phase 4.1)")
+                    LabeledContent("版本", value: "4.2.0 (Phase 4.2)")
                     LabeledContent("数据契约", value: "Schema v\(BackupSnapshot.currentSchemaVersion)")
                 }
             }

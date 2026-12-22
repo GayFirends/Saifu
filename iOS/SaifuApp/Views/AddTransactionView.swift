@@ -9,6 +9,7 @@ struct AddTransactionView: View {
     let editingTransaction: SaifuCore.Transaction?
     let initialDate: Date
     let initialType: TransactionType
+    let initialPrefill: SmartCapturePrefill?
 
     @State private var txType: TransactionType = .expense
     @State private var expression: String = ""
@@ -26,16 +27,21 @@ struct AddTransactionView: View {
     @State private var previewAttachmentPath: String?
     @State private var showingNewTagSheet = false
     @State private var showingRefundSheet = false
+    @State private var showingVoiceSheet = false
+    @State private var showingOcrSheet = false
+    @State private var isApplyingPrefill = false
     @State private var errorMessage: String?
 
     init(
         editingTransaction: SaifuCore.Transaction? = nil,
         initialDate: Date = Date(),
-        initialType: TransactionType = .expense
+        initialType: TransactionType = .expense,
+        initialPrefill: SmartCapturePrefill? = nil
     ) {
         self.editingTransaction = editingTransaction
         self.initialDate = initialDate
         self.initialType = initialType
+        self.initialPrefill = initialPrefill
     }
 
     private var filteredParentCategories: [SaifuCore.Category] {
@@ -83,6 +89,7 @@ struct AddTransactionView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
                     .onChange(of: txType) { _, _ in
+                        guard !isApplyingPrefill else { return }
                         if txType != .transfer {
                             let firstParent = filteredParentCategories.first?.id
                             selectedParentCategoryId = firstParent
@@ -91,6 +98,36 @@ struct AddTransactionView: View {
                         if txType != .expense {
                             markPendingReimbursement = false
                         }
+                    }
+
+                    if editingTransaction == nil {
+                        HStack(spacing: 8) {
+                            Button {
+                                showingVoiceSheet = true
+                            } label: {
+                                Label("语音 / 一句话", systemImage: "mic.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(SaifuTheme.brandPrimary.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .foregroundStyle(SaifuTheme.brandPrimary)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                showingOcrSheet = true
+                            } label: {
+                                Label("扫小票 / 截图 OCR", systemImage: "doc.viewfinder")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(SaifuTheme.transferColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .foregroundStyle(SaifuTheme.transferColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
                     }
                 }
 
@@ -152,6 +189,7 @@ struct AddTransactionView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)
                 .onChange(of: selectedAccountId) { _, newAccId in
+                    guard !isApplyingPrefill else { return }
                     if editingTransaction == nil,
                        let acc = appState.accounts.first(where: { $0.id == newAccId }) {
                         selectedCurrencyCode = acc.currencyCode
@@ -455,6 +493,26 @@ struct AddTransactionView: View {
             .sheet(isPresented: $showingNewTagSheet) {
                 TagEditorView(tag: nil)
             }
+            .sheet(isPresented: $showingVoiceSheet) {
+                VoiceQuickInputSheet(
+                    onFillForm: { prefill in
+                        applySmartPrefill(prefill)
+                    },
+                    onSaved: { _ in
+                        dismiss()
+                    }
+                )
+            }
+            .sheet(isPresented: $showingOcrSheet) {
+                ReceiptOcrSheet(
+                    onFillForm: { prefill in
+                        applySmartPrefill(prefill)
+                    },
+                    onSaved: { _ in
+                        dismiss()
+                    }
+                )
+            }
             .sheet(isPresented: $showingRefundSheet) {
                 if let detail = editingDetail {
                     RefundSheetView(detail: detail) {
@@ -538,6 +596,86 @@ struct AddTransactionView: View {
             if appState.accounts.count > 1 {
                 selectedToAccountId = appState.accounts[1].id
             }
+            if let initialPrefill {
+                applySmartPrefill(initialPrefill)
+            }
+        }
+    }
+
+    private func applySmartPrefill(_ prefill: SmartCapturePrefill) {
+        let parsed = prefill.parsed
+        isApplyingPrefill = true
+
+        txType = parsed.type
+        if prefill.effectiveAmountCents > 0 {
+            expression = MoneyFormatter.formatEditableYuan(prefill.effectiveAmountCents)
+        }
+
+        if let accId = parsed.suggestedAccountId,
+           appState.accounts.contains(where: { $0.id == accId }) {
+            selectedAccountId = accId
+        } else if let firstAcc = appState.accounts.first {
+            selectedAccountId = firstAcc.id
+        }
+
+        if parsed.type == .transfer {
+            if let toId = parsed.suggestedToAccountId,
+               toId != selectedAccountId,
+               appState.accounts.contains(where: { $0.id == toId }) {
+                selectedToAccountId = toId
+            } else if let alt = appState.accounts.first(where: { $0.id != selectedAccountId }) {
+                selectedToAccountId = alt.id
+            }
+        } else {
+            if let catId = parsed.suggestedCategoryId,
+               let cat = appState.allCategories.first(where: { $0.id == catId }) {
+                selectedParentCategoryId = cat.parentId ?? cat.id
+                selectedCategoryId = cat.id
+            } else {
+                let targetCatType: CategoryType = parsed.type == .income ? .income : .expense
+                let fallbackParent = appState.categories.first(where: { $0.type == targetCatType })?.id
+                selectedParentCategoryId = fallbackParent
+                selectedCategoryId = fallbackParent
+            }
+        }
+
+        let trimmedCurrency = parsed.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !trimmedCurrency.isEmpty {
+            selectedCurrencyCode = trimmedCurrency
+        } else if let acc = appState.accounts.first(where: { $0.id == selectedAccountId }) {
+            selectedCurrencyCode = acc.currencyCode
+        }
+
+        if let ms = parsed.occurredAtEpochMs {
+            occurredAt = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        }
+        note = parsed.note
+
+        var resolvedTagIds = Set(parsed.suggestedTagIds)
+        for tagName in parsed.suggestedTagNames {
+            let trimmed = tagName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let existing = appState.tags.first(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                resolvedTagIds.insert(existing.id)
+            } else {
+                let created = appState.saveTag(Tag(name: trimmed, colorHex: "#0D7A6F"))
+                resolvedTagIds.insert(created.id)
+            }
+        }
+        if !resolvedTagIds.isEmpty {
+            selectedTagIds = resolvedTagIds
+        }
+
+        if let path = prefill.attachmentPath,
+           !path.isEmpty,
+           !attachmentPaths.contains(path),
+           attachmentPaths.count < 4 {
+            attachmentPaths.append(path)
+        }
+
+        errorMessage = nil
+        DispatchQueue.main.async {
+            isApplyingPrefill = false
         }
     }
 
