@@ -63,6 +63,45 @@ public enum ThemeMode: String, Codable, CaseIterable, Sendable, Hashable {
     }
 }
 
+public enum AppLanguage: String, Codable, CaseIterable, Sendable, Hashable, Identifiable {
+    case system = "SYSTEM"
+    case zhCN = "ZH_CN"
+    case en = "EN"
+    case ja = "JA"
+
+    public var id: String { rawValue }
+
+    public var localeCode: String {
+        switch self {
+        case .system: return "system"
+        case .zhCN: return "zh-Hans"
+        case .en: return "en"
+        case .ja: return "ja"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .zhCN: return "简体中文"
+        case .en: return "English"
+        case .ja: return "日本語"
+        }
+    }
+}
+
+public enum SavingsGoalStatus: String, Codable, CaseIterable, Sendable, Hashable {
+    case active = "ACTIVE"
+    case completed = "COMPLETED"
+    case archived = "ARCHIVED"
+}
+
+public enum SplitMethod: String, Codable, CaseIterable, Sendable, Hashable {
+    case equal = "EQUAL"
+    case percentage = "PERCENTAGE"
+    case exact = "EXACT"
+}
+
 public enum RecurrenceFrequency: String, Codable, CaseIterable, Sendable, Hashable {
     case daily = "DAILY"
     case weekly = "WEEKLY"
@@ -96,6 +135,9 @@ public struct Ledger: Codable, Identifiable, Equatable, Hashable, Sendable {
     public var sortOrder: Int
     public var createdAtEpochMs: Int64
     public var updatedAtEpochMs: Int64
+    // Phase 5: Shared ledger metadata (defaulted for v1-v4 compatibility)
+    public var isShared: Bool
+    public var sharedRoomCode: String?
 
     public init(
         id: Int64 = 0,
@@ -107,7 +149,9 @@ public struct Ledger: Codable, Identifiable, Equatable, Hashable, Sendable {
         isArchived: Bool = false,
         sortOrder: Int = 0,
         createdAtEpochMs: Int64 = 0,
-        updatedAtEpochMs: Int64 = 0
+        updatedAtEpochMs: Int64 = 0,
+        isShared: Bool = false,
+        sharedRoomCode: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -119,6 +163,24 @@ public struct Ledger: Codable, Identifiable, Equatable, Hashable, Sendable {
         self.sortOrder = sortOrder
         self.createdAtEpochMs = createdAtEpochMs
         self.updatedAtEpochMs = updatedAtEpochMs
+        self.isShared = isShared
+        self.sharedRoomCode = sharedRoomCode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        name = try c.decode(String.self, forKey: .name)
+        iconKey = try c.decodeIfPresent(String.self, forKey: .iconKey) ?? "wallet"
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#0F766E"
+        baseCurrencyCode = try c.decodeIfPresent(String.self, forKey: .baseCurrencyCode) ?? "CNY"
+        isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
+        createdAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtEpochMs) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
+        isShared = try c.decodeIfPresent(Bool.self, forKey: .isShared) ?? false
+        sharedRoomCode = try c.decodeIfPresent(String.self, forKey: .sharedRoomCode)
     }
 }
 
@@ -341,6 +403,10 @@ public struct Transaction: Codable, Identifiable, Equatable, Hashable, Sendable 
     public var installmentPlanId: Int64?
     // Phase 3 fields
     public var externalId: String?
+    // Phase 5 fields (shared ledger payer & member expense splitting)
+    public var paidByMemberId: Int64?
+    public var splitMethod: SplitMethod?
+    public var splits: [TransactionSplit]
 
     public var isReimbursementInflow: Bool {
         type == .refund && reimbursementStatus == .reimbursed
@@ -371,7 +437,10 @@ public struct Transaction: Codable, Identifiable, Equatable, Hashable, Sendable 
         relatedTransactionId: Int64? = nil,
         recurringRuleId: Int64? = nil,
         installmentPlanId: Int64? = nil,
-        externalId: String? = nil
+        externalId: String? = nil,
+        paidByMemberId: Int64? = nil,
+        splitMethod: SplitMethod? = nil,
+        splits: [TransactionSplit] = []
     ) {
         self.id = id
         self.ledgerId = ledgerId
@@ -394,6 +463,9 @@ public struct Transaction: Codable, Identifiable, Equatable, Hashable, Sendable 
         self.recurringRuleId = recurringRuleId
         self.installmentPlanId = installmentPlanId
         self.externalId = externalId
+        self.paidByMemberId = paidByMemberId
+        self.splitMethod = splitMethod
+        self.splits = splits
     }
 
     public init(from decoder: Decoder) throws {
@@ -419,6 +491,9 @@ public struct Transaction: Codable, Identifiable, Equatable, Hashable, Sendable 
         recurringRuleId = try c.decodeIfPresent(Int64.self, forKey: .recurringRuleId)
         installmentPlanId = try c.decodeIfPresent(Int64.self, forKey: .installmentPlanId)
         externalId = try c.decodeIfPresent(String.self, forKey: .externalId)
+        paidByMemberId = try c.decodeIfPresent(Int64.self, forKey: .paidByMemberId)
+        splitMethod = try c.decodeIfPresent(SplitMethod.self, forKey: .splitMethod)
+        splits = try c.decodeIfPresent([TransactionSplit].self, forKey: .splits) ?? []
     }
 }
 
@@ -1244,11 +1319,18 @@ public struct WebDavConfig: Codable, Equatable, Sendable {
     public var remoteFolder: String
     public var lastSyncEpochMs: Int64?
     public var syncAttachments: Bool
+    // Phase 5: End-to-End Encryption (E2EE)
+    public var e2eeEnabled: Bool
+    public var e2eePassphrase: String
 
     public var isConfigured: Bool {
         !serverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !password.isEmpty
+    }
+
+    public var isE2eeReady: Bool {
+        e2eeEnabled && e2eePassphrase.count >= 6
     }
 
     public init(
@@ -1257,7 +1339,9 @@ public struct WebDavConfig: Codable, Equatable, Sendable {
         password: String = "",
         remoteFolder: String = "/Saifu",
         lastSyncEpochMs: Int64? = nil,
-        syncAttachments: Bool = true
+        syncAttachments: Bool = true,
+        e2eeEnabled: Bool = false,
+        e2eePassphrase: String = ""
     ) {
         self.serverUrl = serverUrl
         self.username = username
@@ -1265,6 +1349,20 @@ public struct WebDavConfig: Codable, Equatable, Sendable {
         self.remoteFolder = remoteFolder
         self.lastSyncEpochMs = lastSyncEpochMs
         self.syncAttachments = syncAttachments
+        self.e2eeEnabled = e2eeEnabled
+        self.e2eePassphrase = e2eePassphrase
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverUrl = try c.decodeIfPresent(String.self, forKey: .serverUrl) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        remoteFolder = try c.decodeIfPresent(String.self, forKey: .remoteFolder) ?? "/Saifu"
+        lastSyncEpochMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncEpochMs)
+        syncAttachments = try c.decodeIfPresent(Bool.self, forKey: .syncAttachments) ?? true
+        e2eeEnabled = try c.decodeIfPresent(Bool.self, forKey: .e2eeEnabled) ?? false
+        e2eePassphrase = try c.decodeIfPresent(String.self, forKey: .e2eePassphrase) ?? ""
     }
 }
 
@@ -1314,6 +1412,9 @@ public enum SyncEntityType: String, Codable, CaseIterable, Sendable, Hashable {
     case recurringRule = "RECURRING_RULE"
     case installmentPlan = "INSTALLMENT_PLAN"
     case currencyRate = "CURRENCY_RATE"
+    case savingsGoal = "SAVINGS_GOAL"
+    case savingsContribution = "SAVINGS_CONTRIBUTION"
+    case ledgerMember = "LEDGER_MEMBER"
 }
 
 public struct SyncTombstone: Codable, Equatable, Hashable, Sendable {
@@ -1501,10 +1602,334 @@ public struct ReceiptOcrResult: Equatable, Sendable {
     }
 }
 
-// MARK: - Versioned Backup Snapshot (Schema v1/v2/v3/v4)
+// MARK: - Phase 5 Models (Savings Goals, Shared Ledgers, Online FX, E2EE Envelope)
+
+public struct SavingsGoal: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public var id: Int64
+    public var ledgerId: Int64
+    public var name: String
+    public var iconKey: String
+    public var colorHex: String
+    public var targetAmountCents: Int64
+    public var savedAmountCents: Int64
+    public var currencyCode: String
+    public var linkedAccountId: Int64?
+    public var targetDateIso: String?
+    public var monthlyPlanCents: Int64
+    public var status: SavingsGoalStatus
+    public var note: String
+    public var createdAtEpochMs: Int64
+    public var updatedAtEpochMs: Int64
+
+    public init(
+        id: Int64 = 0,
+        ledgerId: Int64 = Transaction.defaultLedgerId,
+        name: String,
+        iconKey: String = "savings",
+        colorHex: String = "#0F766E",
+        targetAmountCents: Int64,
+        savedAmountCents: Int64 = 0,
+        currencyCode: String = "CNY",
+        linkedAccountId: Int64? = nil,
+        targetDateIso: String? = nil,
+        monthlyPlanCents: Int64 = 0,
+        status: SavingsGoalStatus = .active,
+        note: String = "",
+        createdAtEpochMs: Int64 = 0,
+        updatedAtEpochMs: Int64 = 0
+    ) {
+        self.id = id
+        self.ledgerId = ledgerId
+        self.name = name
+        self.iconKey = iconKey
+        self.colorHex = colorHex
+        self.targetAmountCents = targetAmountCents
+        self.savedAmountCents = savedAmountCents
+        self.currencyCode = currencyCode
+        self.linkedAccountId = linkedAccountId
+        self.targetDateIso = targetDateIso
+        self.monthlyPlanCents = monthlyPlanCents
+        self.status = status
+        self.note = note
+        self.createdAtEpochMs = createdAtEpochMs
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        ledgerId = try c.decodeIfPresent(Int64.self, forKey: .ledgerId) ?? Transaction.defaultLedgerId
+        name = try c.decode(String.self, forKey: .name)
+        iconKey = try c.decodeIfPresent(String.self, forKey: .iconKey) ?? "savings"
+        colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#0F766E"
+        targetAmountCents = try c.decode(Int64.self, forKey: .targetAmountCents)
+        savedAmountCents = try c.decodeIfPresent(Int64.self, forKey: .savedAmountCents) ?? 0
+        currencyCode = try c.decodeIfPresent(String.self, forKey: .currencyCode) ?? "CNY"
+        linkedAccountId = try c.decodeIfPresent(Int64.self, forKey: .linkedAccountId)
+        targetDateIso = try c.decodeIfPresent(String.self, forKey: .targetDateIso)
+        monthlyPlanCents = try c.decodeIfPresent(Int64.self, forKey: .monthlyPlanCents) ?? 0
+        status = try c.decodeIfPresent(SavingsGoalStatus.self, forKey: .status) ?? .active
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        createdAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtEpochMs) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
+    }
+}
+
+public struct SavingsContribution: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public var id: Int64
+    public var goalId: Int64
+    public var amountCents: Int64
+    public var occurredAtEpochMs: Int64
+    public var note: String
+    public var createdAtEpochMs: Int64
+    public var updatedAtEpochMs: Int64
+
+    public init(
+        id: Int64 = 0,
+        goalId: Int64,
+        amountCents: Int64,
+        occurredAtEpochMs: Int64,
+        note: String = "",
+        createdAtEpochMs: Int64 = 0,
+        updatedAtEpochMs: Int64 = 0
+    ) {
+        self.id = id
+        self.goalId = goalId
+        self.amountCents = amountCents
+        self.occurredAtEpochMs = occurredAtEpochMs
+        self.note = note
+        self.createdAtEpochMs = createdAtEpochMs
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        goalId = try c.decode(Int64.self, forKey: .goalId)
+        amountCents = try c.decode(Int64.self, forKey: .amountCents)
+        occurredAtEpochMs = try c.decode(Int64.self, forKey: .occurredAtEpochMs)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        createdAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtEpochMs) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
+    }
+}
+
+public struct SavingsGoalProgress: Identifiable, Equatable, Sendable {
+    public var id: Int64 { goal.id }
+    public let goal: SavingsGoal
+    public let effectiveSavedCents: Int64
+    public let remainingCents: Int64
+    public let progressRatio: Double
+    public let estimatedCompletionDateIso: String?
+    public let requiredMonthlyCents: Int64?
+    public let daysRemaining: Int?
+    public let isOnTrack: Bool
+    public let isLinkedToAccount: Bool
+    public let linkedAccountName: String?
+
+    public init(
+        goal: SavingsGoal,
+        effectiveSavedCents: Int64,
+        remainingCents: Int64,
+        progressRatio: Double,
+        estimatedCompletionDateIso: String?,
+        requiredMonthlyCents: Int64?,
+        daysRemaining: Int?,
+        isOnTrack: Bool,
+        isLinkedToAccount: Bool,
+        linkedAccountName: String? = nil
+    ) {
+        self.goal = goal
+        self.effectiveSavedCents = effectiveSavedCents
+        self.remainingCents = remainingCents
+        self.progressRatio = progressRatio
+        self.estimatedCompletionDateIso = estimatedCompletionDateIso
+        self.requiredMonthlyCents = requiredMonthlyCents
+        self.daysRemaining = daysRemaining
+        self.isOnTrack = isOnTrack
+        self.isLinkedToAccount = isLinkedToAccount
+        self.linkedAccountName = linkedAccountName
+    }
+}
+
+public struct SavingsGoalsSummary: Equatable, Sendable {
+    public let activeGoalCount: Int
+    public let completedGoalCount: Int
+    public let totalTargetCents: Int64
+    public let totalSavedCents: Int64
+    public let overallProgressRatio: Double
+    public let baseCurrencyCode: String
+
+    public init(
+        activeGoalCount: Int,
+        completedGoalCount: Int,
+        totalTargetCents: Int64,
+        totalSavedCents: Int64,
+        overallProgressRatio: Double,
+        baseCurrencyCode: String = "CNY"
+    ) {
+        self.activeGoalCount = activeGoalCount
+        self.completedGoalCount = completedGoalCount
+        self.totalTargetCents = totalTargetCents
+        self.totalSavedCents = totalSavedCents
+        self.overallProgressRatio = overallProgressRatio
+        self.baseCurrencyCode = baseCurrencyCode
+    }
+}
+
+public struct LedgerMember: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public var id: Int64
+    public var ledgerId: Int64
+    public var name: String
+    public var avatarColorHex: String
+    public var isOwner: Bool
+    public var isArchived: Bool
+    public var createdAtEpochMs: Int64
+    public var updatedAtEpochMs: Int64
+
+    public init(
+        id: Int64 = 0,
+        ledgerId: Int64,
+        name: String,
+        avatarColorHex: String = "#0F766E",
+        isOwner: Bool = false,
+        isArchived: Bool = false,
+        createdAtEpochMs: Int64 = 0,
+        updatedAtEpochMs: Int64 = 0
+    ) {
+        self.id = id
+        self.ledgerId = ledgerId
+        self.name = name
+        self.avatarColorHex = avatarColorHex
+        self.isOwner = isOwner
+        self.isArchived = isArchived
+        self.createdAtEpochMs = createdAtEpochMs
+        self.updatedAtEpochMs = updatedAtEpochMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        ledgerId = try c.decode(Int64.self, forKey: .ledgerId)
+        name = try c.decode(String.self, forKey: .name)
+        avatarColorHex = try c.decodeIfPresent(String.self, forKey: .avatarColorHex) ?? "#0F766E"
+        isOwner = try c.decodeIfPresent(Bool.self, forKey: .isOwner) ?? false
+        isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        createdAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtEpochMs) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
+    }
+}
+
+public struct TransactionSplit: Codable, Equatable, Hashable, Sendable {
+    public var memberId: Int64
+    public var amountCents: Int64
+    public var shareRatio: Double?
+
+    public init(memberId: Int64, amountCents: Int64, shareRatio: Double? = nil) {
+        self.memberId = memberId
+        self.amountCents = amountCents
+        self.shareRatio = shareRatio
+    }
+}
+
+public struct MemberBalance: Identifiable, Equatable, Sendable {
+    public var id: Int64 { member.id }
+    public let member: LedgerMember
+    public let totalPaidCents: Int64
+    public let totalOwedCents: Int64
+    public let netBalanceCents: Int64
+
+    public init(member: LedgerMember, totalPaidCents: Int64, totalOwedCents: Int64, netBalanceCents: Int64) {
+        self.member = member
+        self.totalPaidCents = totalPaidCents
+        self.totalOwedCents = totalOwedCents
+        self.netBalanceCents = netBalanceCents
+    }
+}
+
+public struct SettlementTransfer: Identifiable, Equatable, Sendable {
+    public var id: String { "\(fromMember.id)->\(toMember.id)-\(amountCents)" }
+    public let fromMember: LedgerMember
+    public let toMember: LedgerMember
+    public let amountCents: Int64
+    public let currencyCode: String
+
+    public init(fromMember: LedgerMember, toMember: LedgerMember, amountCents: Int64, currencyCode: String) {
+        self.fromMember = fromMember
+        self.toMember = toMember
+        self.amountCents = amountCents
+        self.currencyCode = currencyCode
+    }
+}
+
+public struct ExchangeRateRefreshResult: Equatable, Sendable {
+    public let providerName: String
+    public let updatedCount: Int
+    public let mergedRates: [CurrencyRate]
+    public let refreshedAtEpochMs: Int64
+    public let sourceDate: String?
+
+    public init(
+        providerName: String,
+        updatedCount: Int,
+        mergedRates: [CurrencyRate],
+        refreshedAtEpochMs: Int64,
+        sourceDate: String? = nil
+    ) {
+        self.providerName = providerName
+        self.updatedCount = updatedCount
+        self.mergedRates = mergedRates
+        self.refreshedAtEpochMs = refreshedAtEpochMs
+        self.sourceDate = sourceDate
+    }
+}
+
+public struct EncryptedBackupEnvelope: Codable, Equatable, Sendable {
+    public static let formatV1 = "SAIFU_E2EE_V1"
+    public static let kdfPbkdf2Sha256 = "PBKDF2-HMAC-SHA256"
+    public static let cipherAes256Gcm = "AES-256-GCM"
+    public static let defaultIterations = 120_000
+
+    public var format: String
+    public var kdf: String
+    public var iterations: Int
+    public var cipher: String
+    public var saltBase64: String
+    public var nonceBase64: String
+    public var ciphertextBase64: String
+    public var tagBase64: String
+    public var schemaVersion: Int
+    public var encryptedAtEpochMs: Int64
+
+    public init(
+        format: String = EncryptedBackupEnvelope.formatV1,
+        kdf: String = EncryptedBackupEnvelope.kdfPbkdf2Sha256,
+        iterations: Int = EncryptedBackupEnvelope.defaultIterations,
+        cipher: String = EncryptedBackupEnvelope.cipherAes256Gcm,
+        saltBase64: String,
+        nonceBase64: String,
+        ciphertextBase64: String,
+        tagBase64: String,
+        schemaVersion: Int = BackupSnapshot.currentSchemaVersion,
+        encryptedAtEpochMs: Int64
+    ) {
+        self.format = format
+        self.kdf = kdf
+        self.iterations = iterations
+        self.cipher = cipher
+        self.saltBase64 = saltBase64
+        self.nonceBase64 = nonceBase64
+        self.ciphertextBase64 = ciphertextBase64
+        self.tagBase64 = tagBase64
+        self.schemaVersion = schemaVersion
+        self.encryptedAtEpochMs = encryptedAtEpochMs
+    }
+}
+
+// MARK: - Versioned Backup Snapshot (Schema v1/v2/v3/v4/v5)
 
 public struct BackupSnapshot: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion: Int = 4
+    public static let currentSchemaVersion: Int = 5
 
     public var schemaVersion: Int
     public var appName: String
@@ -1521,6 +1946,10 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
     public var currencyRates: [CurrencyRate]
     public var tombstones: [SyncTombstone]
     public var attachments: [AttachmentManifestItem]
+    // Phase 5 collections (defaulted so v1-v4 JSON restores cleanly)
+    public var savingsGoals: [SavingsGoal]
+    public var savingsContributions: [SavingsContribution]
+    public var ledgerMembers: [LedgerMember]
 
     public init(
         schemaVersion: Int = BackupSnapshot.currentSchemaVersion,
@@ -1537,7 +1966,10 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
         ledgers: [Ledger] = [],
         currencyRates: [CurrencyRate] = [],
         tombstones: [SyncTombstone] = [],
-        attachments: [AttachmentManifestItem] = []
+        attachments: [AttachmentManifestItem] = [],
+        savingsGoals: [SavingsGoal] = [],
+        savingsContributions: [SavingsContribution] = [],
+        ledgerMembers: [LedgerMember] = []
     ) {
         self.schemaVersion = schemaVersion
         self.appName = appName
@@ -1554,6 +1986,9 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
         self.currencyRates = currencyRates
         self.tombstones = tombstones
         self.attachments = attachments
+        self.savingsGoals = savingsGoals
+        self.savingsContributions = savingsContributions
+        self.ledgerMembers = ledgerMembers
     }
 
     public init(from decoder: Decoder) throws {
@@ -1573,5 +2008,8 @@ public struct BackupSnapshot: Codable, Equatable, Sendable {
         currencyRates = try c.decodeIfPresent([CurrencyRate].self, forKey: .currencyRates) ?? []
         tombstones = try c.decodeIfPresent([SyncTombstone].self, forKey: .tombstones) ?? []
         attachments = try c.decodeIfPresent([AttachmentManifestItem].self, forKey: .attachments) ?? []
+        savingsGoals = try c.decodeIfPresent([SavingsGoal].self, forKey: .savingsGoals) ?? []
+        savingsContributions = try c.decodeIfPresent([SavingsContribution].self, forKey: .savingsContributions) ?? []
+        ledgerMembers = try c.decodeIfPresent([LedgerMember].self, forKey: .ledgerMembers) ?? []
     }
 }

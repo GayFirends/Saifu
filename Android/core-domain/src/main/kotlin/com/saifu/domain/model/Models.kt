@@ -42,6 +42,42 @@ enum class ThemeMode {
 }
 
 @Serializable
+enum class AppLanguage(val code: String) {
+    SYSTEM("system"),
+    ZH_CN("zh-CN"),
+    EN("en"),
+    JA("ja");
+
+    val displayName: String
+        get() = when (this) {
+            SYSTEM -> "跟随系统"
+            ZH_CN -> "简体中文"
+            EN -> "English"
+            JA -> "日本語"
+        }
+
+    companion object {
+        fun fromCode(raw: String?): AppLanguage =
+            entries.firstOrNull { it.code.equals(raw, ignoreCase = true) || it.name.equals(raw, ignoreCase = true) }
+                ?: SYSTEM
+    }
+}
+
+@Serializable
+enum class SavingsGoalStatus {
+    ACTIVE,
+    COMPLETED,
+    ARCHIVED
+}
+
+@Serializable
+enum class SplitMethod {
+    EQUAL,
+    PERCENTAGE,
+    EXACT
+}
+
+@Serializable
 enum class RecurrenceFrequency {
     DAILY,
     WEEKLY,
@@ -68,7 +104,10 @@ data class Ledger(
     val isArchived: Boolean = false,
     val sortOrder: Int = 0,
     val createdAtEpochMs: Long = 0L,
-    val updatedAtEpochMs: Long = 0L
+    val updatedAtEpochMs: Long = 0L,
+    // Phase 5: Family / partner shared ledger metadata (defaulted for v1-v4 compatibility)
+    val isShared: Boolean = false,
+    val sharedRoomCode: String? = null
 )
 
 @Serializable
@@ -159,10 +198,16 @@ data class WebDavConfig(
     val password: String = "",
     val remoteFolder: String = "/Saifu",
     val lastSyncEpochMs: Long? = null,
-    val syncAttachments: Boolean = true
+    val syncAttachments: Boolean = true,
+    // Phase 5: End-to-End Encryption (E2EE) passphrase for WebDAV snapshots & shared ledgers
+    val e2eeEnabled: Boolean = false,
+    val e2eePassphrase: String = ""
 ) {
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
+
+    val isE2eeReady: Boolean
+        get() = e2eeEnabled && e2eePassphrase.length >= 6
 }
 
 @Serializable
@@ -236,7 +281,11 @@ data class Transaction(
     val recurringRuleId: Long? = null,
     val installmentPlanId: Long? = null,
     // Phase 3: External bill deduplication ID (e.g. "wechat:<txNo>" / "alipay:<txNo>")
-    val externalId: String? = null
+    val externalId: String? = null,
+    // Phase 5: Shared ledger payer & member expense splitting (defaulted for v1-v4 compatibility)
+    val paidByMemberId: Long? = null,
+    val splitMethod: SplitMethod? = null,
+    val splits: List<TransactionSplit> = emptyList()
 ) {
     val isReimbursementInflow: Boolean
         get() = type == TransactionType.REFUND && reimbursementStatus == ReimbursementStatus.REIMBURSED
@@ -514,7 +563,10 @@ enum class SyncEntityType {
     BUDGET,
     RECURRING_RULE,
     INSTALLMENT_PLAN,
-    CURRENCY_RATE
+    CURRENCY_RATE,
+    SAVINGS_GOAL,
+    SAVINGS_CONTRIBUTION,
+    LEDGER_MEMBER
 }
 
 @Serializable
@@ -612,6 +664,122 @@ data class PendingAutoCapture(
     val dedupKey: String
 )
 
+// MARK: - Phase 5 Models (Savings Goals, Shared Ledgers, Online FX, E2EE Envelope)
+
+@Serializable
+data class SavingsGoal(
+    val id: Long = 0L,
+    val ledgerId: Long = Transaction.DEFAULT_LEDGER_ID,
+    val name: String,
+    val iconKey: String = "savings",
+    val colorHex: String = "#0F766E",
+    val targetAmountCents: Long,
+    val savedAmountCents: Long = 0L,
+    val currencyCode: String = "CNY",
+    val linkedAccountId: Long? = null,
+    val targetDateIso: String? = null, // "YYYY-MM-DD"
+    val monthlyPlanCents: Long = 0L,
+    val status: SavingsGoalStatus = SavingsGoalStatus.ACTIVE,
+    val note: String = "",
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Serializable
+data class SavingsContribution(
+    val id: Long = 0L,
+    val goalId: Long,
+    val amountCents: Long, // positive = deposit, negative = withdrawal
+    val occurredAtEpochMs: Long,
+    val note: String = "",
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+data class SavingsGoalProgress(
+    val goal: SavingsGoal,
+    val effectiveSavedCents: Long,
+    val remainingCents: Long,
+    val progressRatio: Float,
+    val estimatedCompletionDateIso: String?,
+    val requiredMonthlyCents: Long?,
+    val daysRemaining: Int?,
+    val isOnTrack: Boolean,
+    val isLinkedToAccount: Boolean,
+    val linkedAccountName: String? = null
+)
+
+data class SavingsGoalsSummary(
+    val activeGoalCount: Int,
+    val completedGoalCount: Int,
+    val totalTargetCents: Long,
+    val totalSavedCents: Long,
+    val overallProgressRatio: Float,
+    val baseCurrencyCode: String = "CNY"
+)
+
+@Serializable
+data class LedgerMember(
+    val id: Long = 0L,
+    val ledgerId: Long,
+    val name: String,
+    val avatarColorHex: String = "#0F766E",
+    val isOwner: Boolean = false,
+    val isArchived: Boolean = false,
+    val createdAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L
+)
+
+@Serializable
+data class TransactionSplit(
+    val memberId: Long,
+    val amountCents: Long,
+    val shareRatio: Double? = null
+)
+
+data class MemberBalance(
+    val member: LedgerMember,
+    val totalPaidCents: Long,
+    val totalOwedCents: Long,
+    val netBalanceCents: Long // positive = should receive, negative = should pay
+)
+
+data class SettlementTransfer(
+    val fromMember: LedgerMember,
+    val toMember: LedgerMember,
+    val amountCents: Long,
+    val currencyCode: String
+)
+
+data class ExchangeRateRefreshResult(
+    val providerName: String,
+    val updatedCount: Int,
+    val mergedRates: List<CurrencyRate>,
+    val refreshedAtEpochMs: Long,
+    val sourceDate: String? = null
+)
+
+@Serializable
+data class EncryptedBackupEnvelope(
+    val format: String = FORMAT_V1,
+    val kdf: String = KDF_PBKDF2_SHA256,
+    val iterations: Int = DEFAULT_ITERATIONS,
+    val cipher: String = CIPHER_AES_256_GCM,
+    val saltBase64: String,
+    val nonceBase64: String,
+    val ciphertextBase64: String,
+    val tagBase64: String,
+    val schemaVersion: Int = BackupSnapshot.CURRENT_SCHEMA_VERSION,
+    val encryptedAtEpochMs: Long
+) {
+    companion object {
+        const val FORMAT_V1 = "SAIFU_E2EE_V1"
+        const val KDF_PBKDF2_SHA256 = "PBKDF2-HMAC-SHA256"
+        const val CIPHER_AES_256_GCM = "AES-256-GCM"
+        const val DEFAULT_ITERATIONS = 120_000
+    }
+}
+
 @Serializable
 data class BackupSnapshot(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
@@ -631,9 +799,13 @@ data class BackupSnapshot(
     val currencyRates: List<CurrencyRate> = emptyList(),
     // Phase 4 collections (defaulted so v1/v2/v3 JSON restores cleanly)
     val tombstones: List<SyncTombstone> = emptyList(),
-    val attachments: List<AttachmentManifestItem> = emptyList()
+    val attachments: List<AttachmentManifestItem> = emptyList(),
+    // Phase 5 collections (defaulted so v1-v4 JSON restores cleanly)
+    val savingsGoals: List<SavingsGoal> = emptyList(),
+    val savingsContributions: List<SavingsContribution> = emptyList(),
+    val ledgerMembers: List<LedgerMember> = emptyList()
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 4
+        const val CURRENT_SCHEMA_VERSION = 5
     }
 }

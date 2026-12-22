@@ -555,7 +555,7 @@ struct SaifuCoreTests {
 
         let encoded = try JsonBackupCodec.encode(result.mergedSnapshot)
         let decoded = try JsonBackupCodec.decode(encoded)
-        #expect(decoded.schemaVersion == 4)
+        #expect(decoded.schemaVersion == BackupSnapshot.currentSchemaVersion)
         #expect(decoded.tombstones.count == 1)
         #expect(decoded.attachments.count == 2)
     }
@@ -1040,5 +1040,219 @@ struct SaifuCoreTests {
         let imported = try store.importBillItems(appleRes.items, accountId: 1)
         #expect(imported == 2)
         #expect(store.snapshot.transactions.allSatisfy { $0.currencyCode == "USD" })
+    }
+
+    // MARK: - Phase 5 Tests
+
+    @Test("Phase 5 SavingsGoalCalculator tracks linked accounts, completion dates, and multi-currency summary")
+    func testPhase5SavingsGoalCalculator() {
+        let today = CalendarDate(year: 2026, month: 1, day: 15)
+        let rates = Dictionary(uniqueKeysWithValues: [
+            CurrencyRate(currencyCode: "CNY", displayName: "人民币", symbol: "¥", rateToCny: 1.0),
+            CurrencyRate(currencyCode: "USD", displayName: "美元", symbol: "$", rateToCny: 7.20)
+        ].map { ($0.currencyCode, $0) })
+
+        let accountsById: [Int64: Account] = [
+            10: Account(id: 10, name: "美金储蓄卡", type: .debitCard, balanceCents: 100_000, currencyCode: "USD")
+        ]
+
+        let linkedGoal = SavingsGoal(
+            id: 1,
+            name: "旅行基金",
+            targetAmountCents: 1_440_000,
+            savedAmountCents: 0,
+            currencyCode: "CNY",
+            linkedAccountId: 10,
+            targetDateIso: "2026-07-15",
+            monthlyPlanCents: 150_000
+        )
+        let linkedProgress = SavingsGoalCalculator.computeProgress(
+            goal: linkedGoal,
+            accountsById: accountsById,
+            contributions: [],
+            rates: rates,
+            today: today
+        )
+        #expect(linkedProgress.isLinkedToAccount == true)
+        #expect(linkedProgress.effectiveSavedCents == 720_000)
+        #expect(linkedProgress.remainingCents == 720_000)
+        #expect(linkedProgress.estimatedCompletionDateIso == "2026-06-15")
+        #expect(linkedProgress.isOnTrack == true)
+
+        let manualGoal = SavingsGoal(
+            id: 2,
+            name: "相机心愿单",
+            targetAmountCents: 100_000,
+            savedAmountCents: 40_000,
+            currencyCode: "USD",
+            targetDateIso: "2026-03-15",
+            monthlyPlanCents: 0
+        )
+        let recentMs = Int64(today.addingDays(-10).toDate(calendar: CalendarDate.gregorianUtc).timeIntervalSince1970 * 1000)
+        let contribs = [SavingsContribution(id: 1, goalId: 2, amountCents: 30_000, occurredAtEpochMs: recentMs)]
+        let manualProgress = SavingsGoalCalculator.computeProgress(
+            goal: manualGoal,
+            accountsById: accountsById,
+            contributions: contribs,
+            rates: rates,
+            today: today,
+            calendar: CalendarDate.gregorianUtc
+        )
+        #expect(manualProgress.estimatedCompletionDateIso == "2026-07-15")
+        #expect(manualProgress.isOnTrack == false)
+
+        let summary = SavingsGoalCalculator.computeSummary(
+            progressList: [linkedProgress, manualProgress],
+            rates: rates,
+            baseCurrencyCode: "CNY"
+        )
+        #expect(summary.activeGoalCount == 2)
+        #expect(summary.totalTargetCents == 2_160_000)
+        #expect(summary.totalSavedCents == 1_008_000)
+    }
+
+    @Test("Phase 5 SharedLedgerCalculator splits, settles minimally, and merges isolated shared rooms")
+    func testPhase5SharedLedgerCalculator() {
+        let ledger = Ledger(id: 2, name: "家庭共享账本", baseCurrencyCode: "CNY", isShared: true, sharedRoomCode: "HOME-2026")
+        let alice = LedgerMember(id: 1, ledgerId: 2, name: "Alice", isOwner: true, updatedAtEpochMs: 1000)
+        let bob = LedgerMember(id: 2, ledgerId: 2, name: "Bob", updatedAtEpochMs: 1000)
+        let carol = LedgerMember(id: 3, ledgerId: 2, name: "Carol", updatedAtEpochMs: 1000)
+        let members = [alice, bob, carol]
+
+        let equalSplits = SharedLedgerCalculator.buildEqualSplits(totalCents: 10_000, memberIds: [1, 2, 3])
+        #expect(equalSplits.map(\.amountCents) == [3334, 3333, 3333])
+        #expect(SharedLedgerCalculator.validateSplits(totalCents: 10_000, splits: equalSplits) == nil)
+
+        let txs: [Transaction] = [
+            Transaction(
+                id: 100,
+                ledgerId: 2,
+                type: .expense,
+                amountCents: 30_000,
+                categoryId: 1,
+                accountId: 1,
+                occurredAtEpochMs: 2000,
+                note: "家庭晚餐",
+                paidByMemberId: 1,
+                splitMethod: .equal,
+                splits: SharedLedgerCalculator.buildEqualSplits(totalCents: 30_000, memberIds: [1, 2, 3])
+            ),
+            Transaction(
+                id: 101,
+                ledgerId: 2,
+                type: .expense,
+                amountCents: 6_000,
+                categoryId: 1,
+                accountId: 1,
+                occurredAtEpochMs: 3000,
+                note: "水果",
+                paidByMemberId: 2,
+                splitMethod: .equal,
+                splits: SharedLedgerCalculator.buildEqualSplits(totalCents: 6_000, memberIds: [1, 2, 3])
+            )
+        ]
+
+        let balances = SharedLedgerCalculator.computeMemberBalances(ledger: ledger, members: members, transactions: txs)
+        #expect(balances.first(where: { $0.member.id == 1 })?.netBalanceCents == 18_000)
+        #expect(balances.first(where: { $0.member.id == 2 })?.netBalanceCents == -6_000)
+        #expect(balances.first(where: { $0.member.id == 3 })?.netBalanceCents == -12_000)
+
+        let settlements = SharedLedgerCalculator.computeMinimalSettlements(balances: balances, currencyCode: "CNY")
+        #expect(settlements.count == 2)
+        #expect(settlements[0].fromMember.id == 3 && settlements[0].toMember.id == 1 && settlements[0].amountCents == 12_000)
+        #expect(settlements[1].fromMember.id == 2 && settlements[1].toMember.id == 1 && settlements[1].amountCents == 6_000)
+
+        // Shared room merge isolates private ledger 1
+        let privateTx = Transaction(id: 1, ledgerId: 1, type: .expense, amountCents: 5_000, categoryId: 1, accountId: 1, occurredAtEpochMs: 1500, note: "私人消费")
+        let localFull = BackupSnapshot(
+            exportedAtEpochMs: 5000,
+            accounts: DefaultSeedData.defaultAccounts(nowEpochMs: 1000),
+            categories: DefaultSeedData.defaultCategories(),
+            budgets: [],
+            transactions: [privateTx, txs[0]],
+            ledgers: DefaultSeedData.defaultLedgers(nowEpochMs: 1000) + [ledger],
+            ledgerMembers: [alice, bob]
+        )
+        var remoteTx1 = txs[1]
+        remoteTx1.createdAtEpochMs = 3000
+        remoteTx1.updatedAtEpochMs = 3000
+        let remoteRoom = BackupSnapshot(
+            exportedAtEpochMs: 6000,
+            accounts: [],
+            categories: DefaultSeedData.defaultCategories(),
+            budgets: [],
+            transactions: [remoteTx1],
+            ledgers: [ledger],
+            ledgerMembers: [alice, bob, carol]
+        )
+        let merged = SharedLedgerCalculator.mergeSharedLedgerSnapshot(localFull: localFull, remoteRoom: remoteRoom, ledgerId: 2, nowEpochMs: 7000)
+        #expect(merged.mergedSnapshot.transactions.contains(where: { $0.ledgerId == 1 && $0.note == "私人消费" }))
+        #expect(merged.mergedSnapshot.transactions.filter { $0.ledgerId == 2 }.count == 2)
+        #expect(merged.mergedSnapshot.ledgerMembers.filter { $0.ledgerId == 2 }.count == 3)
+    }
+
+    @Test("Phase 5 ExchangeRateParser supports open-er-api and frankfurter payloads while preserving custom rates")
+    func testPhase5ExchangeRateParser() throws {
+        let existing = CurrencyConverter.defaultCurrencies(nowEpochMs: 1000) + [
+            CurrencyRate(currencyCode: "THB", displayName: "泰铢", symbol: "฿", rateToCny: 0.21, updatedAtEpochMs: 1000)
+        ]
+
+        let openEr = """
+        {"result":"success","base_code":"CNY","time_last_update_utc":"Wed, 01 Apr 2026","rates":{"CNY":1,"USD":0.1388888889,"JPY":20.0}}
+        """
+        let erResult = try ExchangeRateParser.parseAndMerge(rawJson: openEr, existingRates: existing, providerName: "open.er-api.com", nowEpochMs: 5000)
+        #expect(erResult.updatedCount == 2)
+        #expect(abs((erResult.mergedRates.first(where: { $0.currencyCode == "USD" })?.rateToCny ?? 0) - 7.2) < 0.001)
+        #expect(abs((erResult.mergedRates.first(where: { $0.currencyCode == "THB" })?.rateToCny ?? 0) - 0.21) < 0.0001)
+
+        let frankfurter = """
+        {"amount":1.0,"base":"EUR","date":"2026-04-01","rates":{"CNY":8.0,"USD":1.1}}
+        """
+        let ffResult = try ExchangeRateParser.parseAndMerge(rawJson: frankfurter, existingRates: existing, providerName: "frankfurter.app", nowEpochMs: 6000)
+        #expect(ffResult.sourceDate == "2026-04-01")
+        #expect(abs((ffResult.mergedRates.first(where: { $0.currencyCode == "EUR" })?.rateToCny ?? 0) - 8.0) < 0.0001)
+    }
+
+    @Test("Phase 5 SnapshotCryptoCodec matches Android JVM vector byte-for-byte and merges Schema v5")
+    func testPhase5E2eeCryptoAndSchemaV5() throws {
+        // 1. Exact Android JVM <-> Apple CryptoKit interoperability test vector
+        let salt = Data((1...16).map { UInt8($0) })
+        let nonce = Data((16..<28).map { UInt8($0) })
+        let env = try SnapshotCryptoCodec.encryptBytesDeterministic(
+            plaintext: Data("Saifu-Phase5-E2EE-Vector".utf8),
+            passphrase: "saifu-interop-passphrase",
+            salt: salt,
+            nonce: nonce,
+            iterations: 10_000,
+            schemaVersion: 5,
+            nowEpochMs: 1_700_000_000_000
+        )
+        #expect(env.saltBase64 == "AQIDBAUGBwgJCgsMDQ4PEA==")
+        #expect(env.nonceBase64 == "EBESExQVFhcYGRob")
+        #expect(env.ciphertextBase64 == "LRgSfqbKYwNcmlavXGXKLGUTIzqcN0b+")
+        #expect(env.tagBase64 == "aO2j1Tx3MSEY7BnCrVD5tw==")
+
+        // 2. Full snapshot E2EE round-trip + store CRUD for savings goals & members
+        let store = SaifuDataStore(storageURL: nil)
+        let goal = try store.upsertSavingsGoal(SavingsGoal(name: "旅行储备", targetAmountCents: 100_000, monthlyPlanCents: 20_000))
+        _ = try store.addSavingsContribution(SavingsContribution(goalId: goal.id, amountCents: 30_000, occurredAtEpochMs: 2000))
+        #expect(store.snapshot.savingsGoals.first(where: { $0.id == goal.id })?.savedAmountCents == 30_000)
+
+        let member = try store.upsertLedgerMember(LedgerMember(ledgerId: 1, name: "伴侣"))
+        #expect(store.snapshot.ledgerMembers.contains(where: { $0.id == member.id }))
+
+        let encrypted = try SnapshotCryptoCodec.encryptSnapshot(store.snapshot, passphrase: "MySecretPass2026!")
+        #expect(SnapshotCryptoCodec.isEncryptedEnvelope(encrypted) == true)
+        #expect(!encrypted.contains("旅行储备"))
+
+        let decrypted = try SnapshotCryptoCodec.decryptSnapshot(encrypted, passphrase: "MySecretPass2026!")
+        #expect(decrypted.schemaVersion == 5)
+        #expect(decrypted.savingsGoals.count == 1)
+        #expect(decrypted.savingsContributions.count == 1)
+        #expect(decrypted.ledgerMembers.count == 1)
+
+        #expect(throws: Error.self) {
+            _ = try SnapshotCryptoCodec.decryptSnapshot(encrypted, passphrase: "wrong-password")
+        }
     }
 }

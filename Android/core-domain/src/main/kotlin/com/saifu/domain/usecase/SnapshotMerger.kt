@@ -178,6 +178,33 @@ object SnapshotMerger {
             sortSelector = { it.id }
         )
 
+        val mergedSavingsGoals = mergeCollection(
+            entityType = SyncEntityType.SAVINGS_GOAL,
+            localList = local.savingsGoals,
+            remoteList = remote.savingsGoals,
+            keyOf = { it.id.toString() },
+            updatedAtOf = { it.updatedAtEpochMs },
+            sortSelector = { it.id }
+        )
+
+        val mergedSavingsContributions = mergeCollection(
+            entityType = SyncEntityType.SAVINGS_CONTRIBUTION,
+            localList = local.savingsContributions,
+            remoteList = remote.savingsContributions,
+            keyOf = { it.id.toString() },
+            updatedAtOf = { it.updatedAtEpochMs },
+            sortSelector = { it.id }
+        )
+
+        val mergedLedgerMembers = mergeCollection(
+            entityType = SyncEntityType.LEDGER_MEMBER,
+            localList = local.ledgerMembers,
+            remoteList = remote.ledgerMembers,
+            keyOf = { it.id.toString() },
+            updatedAtOf = { it.updatedAtEpochMs },
+            sortSelector = { it.id }
+        )
+
         // 3. Merge budgets by semantic key (ledgerId|yearMonth|categoryId)
         val rawMergedBudgets = mergeCollection(
             entityType = SyncEntityType.BUDGET,
@@ -388,7 +415,10 @@ object SnapshotMerger {
             tombstones = tombstoneMap.values.sortedWith(
                 compareBy<SyncTombstone> { it.entityType.name }.thenBy { it.entityKey }
             ),
-            attachments = mergedAttachmentsMap.values.sortedBy { it.sha256 }
+            attachments = mergedAttachmentsMap.values.sortedBy { it.sha256 },
+            savingsGoals = mergedSavingsGoals,
+            savingsContributions = mergedSavingsContributions,
+            ledgerMembers = mergedLedgerMembers
         )
 
         return SnapshotMergeResult(

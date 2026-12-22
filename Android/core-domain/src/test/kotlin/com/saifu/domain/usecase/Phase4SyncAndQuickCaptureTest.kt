@@ -192,10 +192,10 @@ class Phase4SyncAndQuickCaptureTest {
         assertEquals(1, result.mergedSnapshot.budgets.size)
         assertEquals(350_000L, result.mergedSnapshot.budgets.first().limitCents)
 
-        // Round-trip Schema v4 JSON
+        // Round-trip current schema JSON
         val raw = JsonBackupCodec.encode(result.mergedSnapshot)
         val decoded = JsonBackupCodec.decode(raw).getOrThrow()
-        assertEquals(4, decoded.schemaVersion)
+        assertEquals(BackupSnapshot.CURRENT_SCHEMA_VERSION, decoded.schemaVersion)
         assertEquals(3, decoded.attachments.size)
     }
 

@@ -11,6 +11,8 @@ import com.saifu.domain.model.Ledger
 import com.saifu.domain.model.RecurrenceFrequency
 import com.saifu.domain.model.RecurringRule
 import com.saifu.domain.model.ReimbursementStatus
+import com.saifu.domain.model.SavingsGoal
+import com.saifu.domain.model.SavingsGoalStatus
 import com.saifu.domain.model.Tag
 import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.TransactionType
@@ -392,6 +394,43 @@ object DefaultSeedData {
                 nextDueDateIso = nextDue.toString(),
                 autoPost = true,
                 note = "信用卡免息分期演示",
+                createdAtEpochMs = nowEpochMs,
+                updatedAtEpochMs = nowEpochMs
+            )
+        )
+    }
+
+    fun demoSavingsGoals(
+        nowEpochMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): List<SavingsGoal> {
+        val today = Instant.ofEpochMilli(nowEpochMs).atZone(zoneId).toLocalDate()
+        return listOf(
+            SavingsGoal(
+                name = "年度旅行基金",
+                iconKey = "travel",
+                colorHex = "#0EA5E9",
+                targetAmountCents = 1_500_000L, // ¥15,000
+                savedAmountCents = 620_000L, // ¥6,200
+                currencyCode = CurrencyConverter.DEFAULT_CURRENCY,
+                targetDateIso = today.plusMonths(8).toString(),
+                monthlyPlanCents = 120_000L, // ¥1,200/月
+                status = SavingsGoalStatus.ACTIVE,
+                note = "京都秋季旅行预算与机酒储备",
+                createdAtEpochMs = nowEpochMs,
+                updatedAtEpochMs = nowEpochMs
+            ),
+            SavingsGoal(
+                name = "应急备用金",
+                iconKey = "savings",
+                colorHex = "#10B981",
+                targetAmountCents = 5_000_000L, // ¥50,000
+                savedAmountCents = 2_400_000L, // ¥24,000
+                currencyCode = CurrencyConverter.DEFAULT_CURRENCY,
+                targetDateIso = today.plusMonths(18).toString(),
+                monthlyPlanCents = 150_000L, // ¥1,500/月
+                status = SavingsGoalStatus.ACTIVE,
+                note = "6 个月生活应急资金池",
                 createdAtEpochMs = nowEpochMs,
                 updatedAtEpochMs = nowEpochMs
             )

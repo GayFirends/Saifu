@@ -720,6 +720,153 @@ public final class SaifuDataStore {
         persistIfNeeded()
     }
 
+    public func upsertCurrencyRatesBatch(_ rates: [CurrencyRate]) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        for rate in rates {
+            let code = rate.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let effectiveRate = code == CurrencyConverter.defaultCurrency ? 1.0 : rate.rateToCny
+            guard !code.isEmpty, effectiveRate > 0 else { continue }
+            let normalized = CurrencyRate(
+                currencyCode: code,
+                displayName: rate.displayName,
+                symbol: rate.symbol,
+                rateToCny: effectiveRate,
+                updatedAtEpochMs: rate.updatedAtEpochMs > 0 ? rate.updatedAtEpochMs : nowMs
+            )
+            if let idx = snapshot.currencyRates.firstIndex(where: { $0.currencyCode.uppercased() == code }) {
+                snapshot.currencyRates[idx] = normalized
+            } else {
+                snapshot.currencyRates.append(normalized)
+            }
+        }
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+    }
+
+    // MARK: - Phase 5: Savings Goals & Contributions
+
+    @discardableResult
+    public func upsertSavingsGoal(_ goal: SavingsGoal) throws -> SavingsGoal {
+        if let err = SavingsGoalCalculator.validateGoal(goal) {
+            throw SaifuStoreError.validationFailed(err)
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var sanitized = goal
+        sanitized.name = goal.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        sanitized.currencyCode = goal.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if sanitized.currencyCode.isEmpty { sanitized.currencyCode = CurrencyConverter.defaultCurrency }
+        sanitized.updatedAtEpochMs = nowMs
+
+        if let idx = snapshot.savingsGoals.firstIndex(where: { $0.id == sanitized.id && sanitized.id > 0 }) {
+            sanitized.createdAtEpochMs = snapshot.savingsGoals[idx].createdAtEpochMs
+            snapshot.savingsGoals[idx] = sanitized
+        } else {
+            let nextId = nextEntityId(existingIds: snapshot.savingsGoals.map(\.id), entityType: .savingsGoal)
+            sanitized.id = nextId
+            sanitized.createdAtEpochMs = nowMs
+            snapshot.savingsGoals.append(sanitized)
+        }
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+        return sanitized
+    }
+
+    public func deleteSavingsGoal(id: Int64) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if snapshot.savingsGoals.contains(where: { $0.id == id }) {
+            snapshot.savingsGoals.removeAll { $0.id == id }
+            recordTombstone(entityType: .savingsGoal, entityKey: String(id), deletedAtEpochMs: nowMs)
+            let related = snapshot.savingsContributions.filter { $0.goalId == id }
+            for c in related {
+                recordTombstone(entityType: .savingsContribution, entityKey: String(c.id), deletedAtEpochMs: nowMs)
+            }
+            snapshot.savingsContributions.removeAll { $0.goalId == id }
+            snapshot.exportedAtEpochMs = nowMs
+            persistIfNeeded()
+        }
+    }
+
+    @discardableResult
+    public func addSavingsContribution(_ contribution: SavingsContribution) throws -> SavingsContribution {
+        guard contribution.amountCents != 0 else {
+            throw SaifuStoreError.validationFailed("存取金额不能为 0")
+        }
+        guard let goalIdx = snapshot.savingsGoals.firstIndex(where: { $0.id == contribution.goalId }) else {
+            throw SaifuStoreError.validationFailed("未找到对应存钱目标")
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let nextId = nextEntityId(existingIds: snapshot.savingsContributions.map(\.id), entityType: .savingsContribution)
+        var created = contribution
+        created.id = nextId
+        if created.createdAtEpochMs == 0 { created.createdAtEpochMs = nowMs }
+        created.updatedAtEpochMs = nowMs
+        snapshot.savingsContributions.append(created)
+
+        if snapshot.savingsGoals[goalIdx].linkedAccountId == nil {
+            let updatedSaved = max(snapshot.savingsGoals[goalIdx].savedAmountCents + created.amountCents, 0)
+            snapshot.savingsGoals[goalIdx].savedAmountCents = updatedSaved
+            if updatedSaved >= snapshot.savingsGoals[goalIdx].targetAmountCents {
+                snapshot.savingsGoals[goalIdx].status = .completed
+            } else if snapshot.savingsGoals[goalIdx].status == .completed {
+                snapshot.savingsGoals[goalIdx].status = .active
+            }
+            snapshot.savingsGoals[goalIdx].updatedAtEpochMs = nowMs
+        }
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+        return created
+    }
+
+    public func deleteSavingsContribution(id: Int64) {
+        guard let idx = snapshot.savingsContributions.firstIndex(where: { $0.id == id }) else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let item = snapshot.savingsContributions.remove(at: idx)
+        recordTombstone(entityType: .savingsContribution, entityKey: String(id), deletedAtEpochMs: nowMs)
+        if let gIdx = snapshot.savingsGoals.firstIndex(where: { $0.id == item.goalId }),
+           snapshot.savingsGoals[gIdx].linkedAccountId == nil {
+            snapshot.savingsGoals[gIdx].savedAmountCents = max(snapshot.savingsGoals[gIdx].savedAmountCents - item.amountCents, 0)
+            snapshot.savingsGoals[gIdx].updatedAtEpochMs = nowMs
+        }
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+    }
+
+    // MARK: - Phase 5: Shared Ledger Members
+
+    @discardableResult
+    public func upsertLedgerMember(_ member: LedgerMember) throws -> LedgerMember {
+        let trimmed = member.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw SaifuStoreError.validationFailed("成员名称不能为空")
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var sanitized = member
+        sanitized.name = trimmed
+        sanitized.updatedAtEpochMs = nowMs
+        if let idx = snapshot.ledgerMembers.firstIndex(where: { $0.id == sanitized.id && sanitized.id > 0 }) {
+            sanitized.createdAtEpochMs = snapshot.ledgerMembers[idx].createdAtEpochMs
+            snapshot.ledgerMembers[idx] = sanitized
+        } else {
+            let nextId = nextEntityId(existingIds: snapshot.ledgerMembers.map(\.id), entityType: .ledgerMember)
+            sanitized.id = nextId
+            sanitized.createdAtEpochMs = nowMs
+            snapshot.ledgerMembers.append(sanitized)
+        }
+        snapshot.exportedAtEpochMs = nowMs
+        persistIfNeeded()
+        return sanitized
+    }
+
+    public func deleteLedgerMember(id: Int64) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if snapshot.ledgerMembers.contains(where: { $0.id == id }) {
+            snapshot.ledgerMembers.removeAll { $0.id == id }
+            recordTombstone(entityType: .ledgerMember, entityKey: String(id), deletedAtEpochMs: nowMs)
+            snapshot.exportedAtEpochMs = nowMs
+            persistIfNeeded()
+        }
+    }
+
     // MARK: - Phase 3: Batch Bill Import (F17)
 
     @discardableResult

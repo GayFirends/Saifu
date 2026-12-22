@@ -182,6 +182,33 @@ public enum SnapshotMerger {
             sortBy: { $0.id }
         )
 
+        let mergedSavingsGoals = mergeCollection(
+            entityType: .savingsGoal,
+            localList: local.savingsGoals,
+            remoteList: remote.savingsGoals,
+            keyOf: { String($0.id) },
+            updatedAtOf: { $0.updatedAtEpochMs },
+            sortBy: { $0.id }
+        )
+
+        let mergedSavingsContributions = mergeCollection(
+            entityType: .savingsContribution,
+            localList: local.savingsContributions,
+            remoteList: remote.savingsContributions,
+            keyOf: { String($0.id) },
+            updatedAtOf: { $0.updatedAtEpochMs },
+            sortBy: { $0.id }
+        )
+
+        let mergedLedgerMembers = mergeCollection(
+            entityType: .ledgerMember,
+            localList: local.ledgerMembers,
+            remoteList: remote.ledgerMembers,
+            keyOf: { String($0.id) },
+            updatedAtOf: { $0.updatedAtEpochMs },
+            sortBy: { $0.id }
+        )
+
         // 3. Merge budgets by semantic key
         let rawMergedBudgets = mergeCollection(
             entityType: .budget,
@@ -421,7 +448,10 @@ public enum SnapshotMerger {
             ledgers: mergedLedgers,
             currencyRates: mergedCurrencyRates,
             tombstones: sortedTombstones,
-            attachments: mergedAttachments
+            attachments: mergedAttachments,
+            savingsGoals: mergedSavingsGoals,
+            savingsContributions: mergedSavingsContributions,
+            ledgerMembers: mergedLedgerMembers
         )
 
         return SnapshotMergeResult(

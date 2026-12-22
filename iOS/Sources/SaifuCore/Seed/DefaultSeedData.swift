@@ -166,6 +166,41 @@ public enum DefaultSeedData {
             )
         ]
 
+        let savingsGoals: [SavingsGoal] = [
+            SavingsGoal(
+                id: 1,
+                ledgerId: Transaction.defaultLedgerId,
+                name: "年度旅行基金",
+                iconKey: "travel",
+                colorHex: "#0EA5E9",
+                targetAmountCents: 1_500_000,
+                savedAmountCents: 620_000,
+                currencyCode: CurrencyConverter.defaultCurrency,
+                targetDateIso: today.addingMonthsClamped(8).isoString,
+                monthlyPlanCents: 120_000,
+                status: .active,
+                note: "京都秋季旅行预算与机酒储备",
+                createdAtEpochMs: nowMs,
+                updatedAtEpochMs: nowMs
+            ),
+            SavingsGoal(
+                id: 2,
+                ledgerId: Transaction.defaultLedgerId,
+                name: "应急备用金",
+                iconKey: "savings",
+                colorHex: "#10B981",
+                targetAmountCents: 5_000_000,
+                savedAmountCents: 2_400_000,
+                currencyCode: CurrencyConverter.defaultCurrency,
+                targetDateIso: today.addingMonthsClamped(18).isoString,
+                monthlyPlanCents: 150_000,
+                status: .active,
+                note: "6 个月生活应急资金池",
+                createdAtEpochMs: nowMs,
+                updatedAtEpochMs: nowMs
+            )
+        ]
+
         return BackupSnapshot(
             schemaVersion: BackupSnapshot.currentSchemaVersion,
             exportedAtEpochMs: nowMs,
@@ -178,7 +213,8 @@ public enum DefaultSeedData {
             recurringRules: recurringRules,
             installmentPlans: installmentPlans,
             ledgers: defaultLedgers(nowEpochMs: nowMs),
-            currencyRates: CurrencyConverter.defaultCurrencies(nowEpochMs: nowMs)
+            currencyRates: CurrencyConverter.defaultCurrencies(nowEpochMs: nowMs),
+            savingsGoals: savingsGoals
         )
     }
 }

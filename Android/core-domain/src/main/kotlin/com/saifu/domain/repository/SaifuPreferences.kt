@@ -1,5 +1,6 @@
 package com.saifu.domain.repository
 
+import com.saifu.domain.model.AppLanguage
 import com.saifu.domain.model.ThemeMode
 import com.saifu.domain.model.WebDavConfig
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +23,11 @@ interface SaifuPreferences {
     val activeLedgerId: Flow<Long>
     val webDavConfig: Flow<WebDavConfig>
 
+    // Phase 5: i18n language & online exchange rate auto-refresh
+    val appLanguage: Flow<AppLanguage>
+    val autoRefreshExchangeRates: Flow<Boolean>
+    val lastExchangeRateRefreshEpochMs: Flow<Long?>
+
     suspend fun setThemeMode(mode: ThemeMode)
     suspend fun setBudgetStartDay(day: Int)
 
@@ -32,4 +38,8 @@ interface SaifuPreferences {
     suspend fun setActiveLedgerId(ledgerId: Long)
     suspend fun saveWebDavConfig(config: WebDavConfig)
     suspend fun updateWebDavLastSync(epochMs: Long)
+
+    suspend fun setAppLanguage(language: AppLanguage)
+    suspend fun setAutoRefreshExchangeRates(enabled: Boolean)
+    suspend fun updateLastExchangeRateRefresh(epochMs: Long)
 }

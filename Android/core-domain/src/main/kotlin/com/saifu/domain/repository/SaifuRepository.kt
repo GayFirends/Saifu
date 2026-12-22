@@ -7,7 +7,10 @@ import com.saifu.domain.model.Category
 import com.saifu.domain.model.CurrencyRate
 import com.saifu.domain.model.InstallmentPlan
 import com.saifu.domain.model.Ledger
+import com.saifu.domain.model.LedgerMember
 import com.saifu.domain.model.RecurringRule
+import com.saifu.domain.model.SavingsContribution
+import com.saifu.domain.model.SavingsGoal
 import com.saifu.domain.model.Tag
 import com.saifu.domain.model.Transaction
 import kotlinx.coroutines.flow.Flow
@@ -26,6 +29,9 @@ interface SaifuRepository {
     fun observeInstallmentPlans(): Flow<List<InstallmentPlan>>
     fun observeLedgers(includeArchived: Boolean = false): Flow<List<Ledger>>
     fun observeCurrencyRates(): Flow<List<CurrencyRate>>
+    fun observeSavingsGoals(includeArchived: Boolean = false): Flow<List<SavingsGoal>>
+    fun observeSavingsContributions(): Flow<List<SavingsContribution>>
+    fun observeLedgerMembers(ledgerId: Long? = null, includeArchived: Boolean = false): Flow<List<LedgerMember>>
 
     suspend fun getTransactionById(id: Long): Transaction?
     suspend fun getAccountById(id: Long): Account?
@@ -115,4 +121,14 @@ interface SaifuRepository {
     suspend fun upsertCurrencyRate(rate: CurrencyRate)
     suspend fun resetDefaultCurrencyRates(nowEpochMs: Long)
     suspend fun importTransactionsBatch(transactions: List<Transaction>): Int
+
+    // Phase 5: Savings goals, shared ledger members & batch FX updates
+    suspend fun upsertSavingsGoal(goal: SavingsGoal): Long
+    suspend fun deleteSavingsGoal(goalId: Long)
+    suspend fun addSavingsContribution(contribution: SavingsContribution): Long
+    suspend fun deleteSavingsContribution(contributionId: Long)
+    suspend fun upsertLedgerMember(member: LedgerMember): Long
+    suspend fun archiveLedgerMember(memberId: Long, archived: Boolean = true)
+    suspend fun deleteLedgerMember(memberId: Long)
+    suspend fun upsertCurrencyRatesBatch(rates: List<CurrencyRate>)
 }
