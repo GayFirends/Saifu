@@ -475,11 +475,16 @@ fun SaifuAppRoot(
             composable(Routes.BILL_IMPORT) {
                 val vm: BillImportViewModel = viewModel(
                     factory = viewModelFactory {
-                        BillImportViewModel(container.repository, container.themePreferences)
+                        BillImportViewModel(
+                            repository = container.repository,
+                            preferences = container.themePreferences,
+                            templateStore = container.csvTemplateStore
+                        )
                     }
                 )
                 BillImportScreen(
                     viewModel = vm,
+                    receiptOcrService = container.receiptOcrService,
                     onSuppressAutoLock = { container.appLockController.suppressNextAutoLock() },
                     onBack = { navController.popBackStack() }
                 )

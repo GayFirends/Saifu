@@ -7,6 +7,7 @@ import com.saifu.android.data.repository.RoomSaifuRepository
 import com.saifu.android.system.AppLockController
 import com.saifu.android.system.AttachmentStorage
 import com.saifu.android.system.AutoBookkeepingStore
+import com.saifu.android.system.CsvTemplateStore
 import com.saifu.android.system.ReceiptOcrService
 import com.saifu.domain.repository.SaifuRepository
 
@@ -18,4 +19,5 @@ class AppContainer(val appContext: Context) {
     val appLockController: AppLockController = AppLockController()
     val autoBookkeepingStore: AutoBookkeepingStore = AutoBookkeepingStore(appContext)
     val receiptOcrService: ReceiptOcrService = ReceiptOcrService(appContext)
+    val csvTemplateStore: CsvTemplateStore = CsvTemplateStore(appContext)
 }

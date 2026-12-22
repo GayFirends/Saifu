@@ -276,8 +276,8 @@ fun SettingsScreen(
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.FileUpload,
-                        title = "账单导入",
-                        subtitle = "导入微信、支付宝 CSV 账单并自动去重",
+                        title = "多平台账单导入",
+                        subtitle = "支持微信/支付宝/Apple Card/银行 CSV、银行 PDF 与自定义模板",
                         onClick = onOpenBillImport
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))

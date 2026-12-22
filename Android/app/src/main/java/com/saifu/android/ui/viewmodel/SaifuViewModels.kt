@@ -7,9 +7,11 @@ import com.saifu.domain.codec.CsvBackupCodec
 import com.saifu.domain.codec.JsonBackupCodec
 import com.saifu.domain.model.Account
 import com.saifu.domain.model.AccountType
+import com.saifu.domain.model.AnnualHeatmapData
 import com.saifu.domain.model.Budget
 import com.saifu.domain.model.BudgetPeriod
 import com.saifu.domain.model.BudgetProgress
+import com.saifu.domain.model.CashFlowSankeyData
 import com.saifu.domain.model.Category
 import com.saifu.domain.model.CategoryType
 import com.saifu.domain.model.CreditCardStatus
@@ -20,6 +22,7 @@ import com.saifu.domain.model.InstallmentPlan
 import com.saifu.domain.model.InstallmentStatus
 import com.saifu.domain.model.Ledger
 import com.saifu.domain.model.LedgerSummary
+import com.saifu.domain.model.NetWorthPoint
 import com.saifu.domain.model.NetWorthSummary
 import com.saifu.domain.model.QuickParsedTransaction
 import com.saifu.domain.model.ReimbursementStatus
@@ -36,6 +39,7 @@ import com.saifu.domain.usecase.BalanceDeltaCalculator
 import com.saifu.domain.usecase.BudgetCycleCalculator
 import com.saifu.domain.usecase.CreditCardCalculator
 import com.saifu.domain.usecase.LedgerAnalytics
+import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.ExpressionEvaluator
 import com.saifu.domain.util.MoneyFormatter
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -53,6 +57,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 inline fun <reified VM : ViewModel> viewModelFactory(crossinline create: () -> VM): ViewModelProvider.Factory {
     return object : ViewModelProvider.Factory {
@@ -1016,25 +1021,52 @@ class SearchViewModel(
 // 4. Statistics ViewModel
 // ---------------------------------------------------------------------------
 
-enum class StatsPeriodMode { MONTHLY, YEARLY }
+enum class StatsPeriodMode { MONTHLY, QUARTERLY, YEARLY, CUSTOM }
+
+enum class StatsReportSection { OVERVIEW, SANKEY, HEATMAP, NET_WORTH }
 
 data class StatisticsUiState(
+    val section: StatsReportSection = StatsReportSection.OVERVIEW,
     val periodMode: StatsPeriodMode = StatsPeriodMode.MONTHLY,
     val yearMonth: YearMonth = YearMonth.now(),
     val year: Int = LocalDate.now().year,
+    val quarter: Int = ((LocalDate.now().monthValue - 1) / 3) + 1,
+    val customStartDate: LocalDate = LocalDate.now().minusDays(29),
+    val customEndDate: LocalDate = LocalDate.now(),
+    val heatmapYear: Int = LocalDate.now().year,
+    val netWorthMonthsCount: Int = 12,
     val targetType: TransactionType = TransactionType.EXPENSE,
     val groupByParentCategory: Boolean = true,
+    val baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+    val currencySymbol: String = "¥",
     val report: StatisticsReport = StatisticsReport(0L, 0, 0L, emptyList(), emptyList()),
     val periodDetails: List<TransactionDetail> = emptyList(),
-    val categoryMap: Map<Long, Category> = emptyMap()
+    val categoryMap: Map<Long, Category> = emptyMap(),
+    val heatmap: AnnualHeatmapData = AnnualHeatmapData(LocalDate.now().year, emptyList(), 0L, 0L, 0L, 0L, 0),
+    val netWorthTrend: List<NetWorthPoint> = emptyList(),
+    val sankeyData: CashFlowSankeyData = CashFlowSankeyData(0L, 0L, 0L, emptyList(), emptyList())
 )
 
 private data class StatsQuery(
+    val section: StatsReportSection = StatsReportSection.OVERVIEW,
     val periodMode: StatsPeriodMode = StatsPeriodMode.MONTHLY,
     val yearMonth: YearMonth = YearMonth.now(),
     val year: Int = LocalDate.now().year,
+    val quarter: Int = ((LocalDate.now().monthValue - 1) / 3) + 1,
+    val customStartDate: LocalDate = LocalDate.now().minusDays(29),
+    val customEndDate: LocalDate = LocalDate.now(),
+    val heatmapYear: Int = LocalDate.now().year,
+    val netWorthMonthsCount: Int = 12,
     val targetType: TransactionType = TransactionType.EXPENSE,
     val groupByParentCategory: Boolean = true
+)
+
+private data class StatsReferenceBundle(
+    val categories: List<Category>,
+    val accounts: List<Account>,
+    val tags: List<Tag>,
+    val ledgers: List<Ledger>,
+    val rates: List<CurrencyRate>
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1045,48 +1077,92 @@ class StatisticsViewModel(
 ) : ViewModel() {
 
     private val queryFlow = MutableStateFlow(
-        StatsQuery(
-            yearMonth = YearMonth.now(zoneId),
-            year = LocalDate.now(zoneId).year
-        )
+        run {
+            val today = LocalDate.now(zoneId)
+            StatsQuery(
+                yearMonth = YearMonth.from(today),
+                year = today.year,
+                quarter = ((today.monthValue - 1) / 3) + 1,
+                customStartDate = today.minusDays(29),
+                customEndDate = today,
+                heatmapYear = today.year
+            )
+        }
     )
+
+    private val referenceFlow = combine(
+        repository.observeCategories(includeArchived = true),
+        repository.observeAccounts(includeArchived = true),
+        repository.observeTags(includeArchived = true),
+        repository.observeLedgers(includeArchived = true),
+        repository.observeCurrencyRates()
+    ) { cats, accs, tags, ledgers, rates ->
+        StatsReferenceBundle(cats, accs, tags, ledgers, rates)
+    }
 
     val uiState: StateFlow<StatisticsUiState> = combine(
         queryFlow,
         preferences?.activeLedgerId ?: MutableStateFlow(Transaction.DEFAULT_LEDGER_ID)
     ) { q, activeLedgerId -> q to activeLedgerId }
         .flatMapLatest { (q, activeLedgerId) ->
-            val (startMs, endMs) = when (q.periodMode) {
-                StatsPeriodMode.MONTHLY -> LedgerAnalytics.monthRangeEpochMs(q.yearMonth, zoneId)
-                StatsPeriodMode.YEARLY -> LedgerAnalytics.yearRangeEpochMs(q.year, zoneId)
-            }
+            val (startMs, endMs) = periodRangeEpochMs(q)
             combine(
                 repository.observeTransactionsInRange(startMs, endMs),
-                repository.observeCategories(includeArchived = true),
-                repository.observeAccounts(includeArchived = true),
-                repository.observeTags(includeArchived = true),
-                repository.observeAllTransactions()
-            ) { rawTxs, cats, accs, tags, rawAllTxs ->
+                repository.observeAllTransactions(),
+                referenceFlow
+            ) { rawTxs, rawAllTxs, ref ->
                 val txs = if (preferences != null) rawTxs.filter { it.ledgerId == activeLedgerId } else rawTxs
-                val allTxs = if (preferences != null) rawAllTxs.filter { it.ledgerId == activeLedgerId } else rawAllTxs
+                val allLedgerTxs = if (preferences != null) rawAllTxs.filter { it.ledgerId == activeLedgerId } else rawAllTxs
+                val rateMap = ref.rates.associateBy { it.currencyCode }
+                val baseCurrency = ref.ledgers.firstOrNull { it.id == activeLedgerId }?.baseCurrencyCode
+                    ?: CurrencyConverter.DEFAULT_CURRENCY
+                val currencySymbol = CurrencyConverter.symbolFor(baseCurrency, rateMap)
+
                 val report = when (q.periodMode) {
                     StatsPeriodMode.MONTHLY -> LedgerAnalytics.buildMonthlyStatistics(
                         transactions = txs,
-                        categories = cats,
+                        categories = ref.categories,
                         yearMonth = q.yearMonth,
                         targetType = q.targetType,
                         zoneId = zoneId,
-                        groupByParentCategory = q.groupByParentCategory
+                        groupByParentCategory = q.groupByParentCategory,
+                        baseCurrencyCode = baseCurrency,
+                        rates = rateMap
+                    )
+                    StatsPeriodMode.QUARTERLY -> LedgerAnalytics.buildQuarterlyStatistics(
+                        transactions = txs,
+                        categories = ref.categories,
+                        year = q.year,
+                        quarter = q.quarter,
+                        targetType = q.targetType,
+                        zoneId = zoneId,
+                        groupByParentCategory = q.groupByParentCategory,
+                        baseCurrencyCode = baseCurrency,
+                        rates = rateMap
                     )
                     StatsPeriodMode.YEARLY -> LedgerAnalytics.buildYearlyStatistics(
                         transactions = txs,
-                        categories = cats,
+                        categories = ref.categories,
                         year = q.year,
                         targetType = q.targetType,
                         zoneId = zoneId,
-                        groupByParentCategory = q.groupByParentCategory
+                        groupByParentCategory = q.groupByParentCategory,
+                        baseCurrencyCode = baseCurrency,
+                        rates = rateMap
+                    )
+                    StatsPeriodMode.CUSTOM -> LedgerAnalytics.buildRangeStatistics(
+                        transactions = txs,
+                        categories = ref.categories,
+                        startDate = q.customStartDate,
+                        endDateInclusive = q.customEndDate,
+                        targetType = q.targetType,
+                        zoneId = zoneId,
+                        groupByParentCategory = q.groupByParentCategory,
+                        baseCurrencyCode = baseCurrency,
+                        rates = rateMap
                     )
                 }
+
                 val targetTxs = if (q.targetType == TransactionType.EXPENSE) {
                     txs.filter { it.type == TransactionType.EXPENSE || it.type == TransactionType.REFUND }
                 } else {
@@ -1094,36 +1170,136 @@ class StatisticsViewModel(
                 }
                 val details = LedgerAnalytics.toDetails(
                     transactions = targetTxs,
-                    categories = cats,
-                    accounts = accs,
-                    tags = tags,
-                    allTransactionsForLinking = allTxs
+                    categories = ref.categories,
+                    accounts = ref.accounts,
+                    tags = ref.tags,
+                    allTransactionsForLinking = allLedgerTxs
                 )
+
+                val heatmap = LedgerAnalytics.buildAnnualHeatmap(
+                    year = q.heatmapYear,
+                    transactions = allLedgerTxs,
+                    zoneId = zoneId,
+                    baseCurrencyCode = baseCurrency,
+                    rates = rateMap
+                )
+
+                // Net worth uses all transactions across all ledgers since account live balances are global
+                val netWorthTrend = LedgerAnalytics.buildNetWorthTrend(
+                    accounts = ref.accounts,
+                    allTransactions = rawAllTxs,
+                    endYearMonth = YearMonth.now(zoneId),
+                    monthsCount = q.netWorthMonthsCount,
+                    zoneId = zoneId,
+                    baseCurrencyCode = baseCurrency,
+                    rates = rateMap
+                )
+
+                val sankeyData = LedgerAnalytics.buildCashFlowSankey(
+                    transactions = txs,
+                    categories = ref.categories,
+                    maxCategories = 6,
+                    baseCurrencyCode = baseCurrency,
+                    rates = rateMap
+                )
+
                 StatisticsUiState(
+                    section = q.section,
                     periodMode = q.periodMode,
                     yearMonth = q.yearMonth,
                     year = q.year,
+                    quarter = q.quarter,
+                    customStartDate = q.customStartDate,
+                    customEndDate = q.customEndDate,
+                    heatmapYear = q.heatmapYear,
+                    netWorthMonthsCount = q.netWorthMonthsCount,
                     targetType = q.targetType,
                     groupByParentCategory = q.groupByParentCategory,
+                    baseCurrencyCode = baseCurrency,
+                    currencySymbol = currencySymbol,
                     report = report,
                     periodDetails = details,
-                    categoryMap = cats.associateBy { it.id }
+                    categoryMap = ref.categories.associateBy { it.id },
+                    heatmap = heatmap,
+                    netWorthTrend = netWorthTrend,
+                    sankeyData = sankeyData
                 )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatisticsUiState())
 
+    private fun periodRangeEpochMs(q: StatsQuery): Pair<Long, Long> = when (q.periodMode) {
+        StatsPeriodMode.MONTHLY -> LedgerAnalytics.monthRangeEpochMs(q.yearMonth, zoneId)
+        StatsPeriodMode.QUARTERLY -> {
+            val safeQ = q.quarter.coerceIn(1, 4)
+            val startMonth = (safeQ - 1) * 3 + 1
+            val start = LocalDate.of(q.year, startMonth, 1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            val end = LocalDate.of(q.year, startMonth, 1).plusMonths(3).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            start to end
+        }
+        StatsPeriodMode.YEARLY -> LedgerAnalytics.yearRangeEpochMs(q.year, zoneId)
+        StatsPeriodMode.CUSTOM -> {
+            val safeStart = if (q.customStartDate.isAfter(q.customEndDate)) q.customEndDate else q.customStartDate
+            val safeEnd = if (q.customStartDate.isAfter(q.customEndDate)) q.customStartDate else q.customEndDate
+            val start = safeStart.atStartOfDay(zoneId).toInstant().toEpochMilli()
+            val end = safeEnd.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+            start to end
+        }
+    }
+
+    fun setSection(section: StatsReportSection) = queryFlow.update { it.copy(section = section) }
     fun setPeriodMode(mode: StatsPeriodMode) = queryFlow.update { it.copy(periodMode = mode) }
     fun setTargetType(type: TransactionType) = queryFlow.update { it.copy(targetType = type) }
     fun setGroupByParentCategory(enabled: Boolean) = queryFlow.update { it.copy(groupByParentCategory = enabled) }
+    fun setCustomDateRange(startDate: LocalDate, endDate: LocalDate) = queryFlow.update {
+        val safeStart = if (startDate.isAfter(endDate)) endDate else startDate
+        val safeEnd = if (startDate.isAfter(endDate)) startDate else endDate
+        it.copy(customStartDate = safeStart, customEndDate = safeEnd, periodMode = StatsPeriodMode.CUSTOM)
+    }
+
+    fun setNetWorthMonthsCount(months: Int) = queryFlow.update {
+        it.copy(netWorthMonthsCount = months.coerceIn(6, 24))
+    }
+
+    fun previousHeatmapYear() = queryFlow.update { it.copy(heatmapYear = it.heatmapYear - 1) }
+    fun nextHeatmapYear() = queryFlow.update { it.copy(heatmapYear = it.heatmapYear + 1) }
+
     fun previousPeriod() = queryFlow.update {
-        if (it.periodMode == StatsPeriodMode.MONTHLY) it.copy(yearMonth = it.yearMonth.minusMonths(1))
-        else it.copy(year = it.year - 1)
+        when (it.periodMode) {
+            StatsPeriodMode.MONTHLY -> it.copy(yearMonth = it.yearMonth.minusMonths(1))
+            StatsPeriodMode.QUARTERLY -> if (it.quarter <= 1) {
+                it.copy(year = it.year - 1, quarter = 4)
+            } else {
+                it.copy(quarter = it.quarter - 1)
+            }
+            StatsPeriodMode.YEARLY -> it.copy(year = it.year - 1)
+            StatsPeriodMode.CUSTOM -> {
+                val days = (ChronoUnit.DAYS.between(it.customStartDate, it.customEndDate) + 1L).coerceAtLeast(1L)
+                it.copy(
+                    customStartDate = it.customStartDate.minusDays(days),
+                    customEndDate = it.customEndDate.minusDays(days)
+                )
+            }
+        }
     }
 
     fun nextPeriod() = queryFlow.update {
-        if (it.periodMode == StatsPeriodMode.MONTHLY) it.copy(yearMonth = it.yearMonth.plusMonths(1))
-        else it.copy(year = it.year + 1)
+        when (it.periodMode) {
+            StatsPeriodMode.MONTHLY -> it.copy(yearMonth = it.yearMonth.plusMonths(1))
+            StatsPeriodMode.QUARTERLY -> if (it.quarter >= 4) {
+                it.copy(year = it.year + 1, quarter = 1)
+            } else {
+                it.copy(quarter = it.quarter + 1)
+            }
+            StatsPeriodMode.YEARLY -> it.copy(year = it.year + 1)
+            StatsPeriodMode.CUSTOM -> {
+                val days = (ChronoUnit.DAYS.between(it.customStartDate, it.customEndDate) + 1L).coerceAtLeast(1L)
+                it.copy(
+                    customStartDate = it.customStartDate.plusDays(days),
+                    customEndDate = it.customEndDate.plusDays(days)
+                )
+            }
+        }
     }
 }
 

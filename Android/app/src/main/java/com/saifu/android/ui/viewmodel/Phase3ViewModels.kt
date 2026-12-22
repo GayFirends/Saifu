@@ -3,13 +3,16 @@ package com.saifu.android.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.saifu.android.system.AttachmentStorage
+import com.saifu.android.system.CsvTemplateStore
 import com.saifu.android.system.WebDavSyncClient
 import com.saifu.domain.codec.BillImportParser
 import com.saifu.domain.codec.JsonBackupCodec
 import com.saifu.domain.model.Account
 import com.saifu.domain.model.BillParseResult
 import com.saifu.domain.model.Category
+import com.saifu.domain.model.CsvTablePreview
 import com.saifu.domain.model.CurrencyRate
+import com.saifu.domain.model.CustomCsvMappingTemplate
 import com.saifu.domain.model.Ledger
 import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.WebDavConfig
@@ -187,7 +190,7 @@ class CurrencyManagementViewModel(
 }
 
 // ---------------------------------------------------------------------------
-// 16. WeChat / Alipay Bill Import ViewModel (Phase 3)
+// 16. Multi-Platform Bill Import ViewModel (Phase 3 + Phase 4.2)
 // ---------------------------------------------------------------------------
 
 data class BillImportUiState(
@@ -196,16 +199,23 @@ data class BillImportUiState(
     val categories: List<Category> = emptyList(),
     val targetAccountId: Long? = null,
     val targetLedgerId: Long = Transaction.DEFAULT_LEDGER_ID,
+    val lastFileName: String = "",
+    val rawCsvText: String? = null,
+    val csvPreview: CsvTablePreview? = null,
+    val savedTemplates: List<CustomCsvMappingTemplate> = emptyList(),
+    val activeTemplateId: String? = null,
     val parseResult: BillParseResult? = null,
     val selectedExternalIds: Set<String> = emptySet(),
     val categoryOverrides: Map<String, Long?> = emptyMap(),
+    val isParsingFile: Boolean = false,
     val isImporting: Boolean = false,
     val message: String? = null
 )
 
 class BillImportViewModel(
     private val repository: SaifuRepository,
-    private val preferences: SaifuPreferences
+    private val preferences: SaifuPreferences,
+    private val templateStore: CsvTemplateStore? = null
 ) : ViewModel() {
 
     private val parseResultFlow = MutableStateFlow<BillParseResult?>(null)
@@ -213,6 +223,11 @@ class BillImportViewModel(
     private val categoryOverridesFlow = MutableStateFlow<Map<String, Long?>>(emptyMap())
     private val targetAccountFlow = MutableStateFlow<Long?>(null)
     private val targetLedgerFlow = MutableStateFlow<Long?>(null)
+    private val rawCsvFlow = MutableStateFlow<String?>(null)
+    private val csvPreviewFlow = MutableStateFlow<CsvTablePreview?>(null)
+    private val lastFileNameFlow = MutableStateFlow("")
+    private val activeTemplateIdFlow = MutableStateFlow<String?>(null)
+    private val isParsingFileFlow = MutableStateFlow(false)
     private val isImportingFlow = MutableStateFlow(false)
     private val messageFlow = MutableStateFlow<String?>(null)
 
@@ -233,21 +248,43 @@ class BillImportViewModel(
         BillSelectionState(parse, selected, overrides, accId, ledgerId)
     }
 
+    private val csvContextFlow = combine(
+        lastFileNameFlow,
+        rawCsvFlow,
+        csvPreviewFlow,
+        templateStore?.templates ?: MutableStateFlow(emptyList()),
+        activeTemplateIdFlow
+    ) { fileName, rawCsv, preview, templates, activeTpl ->
+        BillCsvContextState(fileName, rawCsv, preview, templates, activeTpl)
+    }
+
+    private val statusFlow = combine(
+        isParsingFileFlow,
+        isImportingFlow,
+        messageFlow
+    ) { parsing, importing, msg -> Triple(parsing, importing, msg) }
+
     val uiState: StateFlow<BillImportUiState> = combine(
         baseDataFlow,
         selectionFlow,
-        isImportingFlow,
-        messageFlow
-    ) { (accs, ledgers, cats, activeLedger), sel, importing, msg ->
+        csvContextFlow,
+        statusFlow
+    ) { (accs, ledgers, cats, activeLedger), sel, csvCtx, (parsing, importing, msg) ->
         BillImportUiState(
             accounts = accs,
             ledgers = ledgers,
             categories = cats,
             targetAccountId = sel.targetAccountId ?: accs.firstOrNull()?.id,
             targetLedgerId = sel.targetLedgerId ?: activeLedger,
+            lastFileName = csvCtx.fileName,
+            rawCsvText = csvCtx.rawCsvText,
+            csvPreview = csvCtx.csvPreview,
+            savedTemplates = csvCtx.savedTemplates,
+            activeTemplateId = csvCtx.activeTemplateId,
             parseResult = sel.parseResult,
             selectedExternalIds = sel.selectedIds,
             categoryOverrides = sel.categoryOverrides,
+            isParsingFile = parsing,
             isImporting = importing,
             message = msg
         )
@@ -255,6 +292,10 @@ class BillImportViewModel(
 
     fun clearMessage() {
         messageFlow.value = null
+    }
+
+    fun setParsingFile(parsing: Boolean) {
+        isParsingFileFlow.value = parsing
     }
 
     fun selectTargetAccount(accountId: Long) {
@@ -265,24 +306,108 @@ class BillImportViewModel(
         targetLedgerFlow.value = ledgerId
     }
 
-    fun parseCsvText(rawText: String) {
+    fun parseCsvText(rawText: String, fileName: String = "") {
         viewModelScope.launch {
-            val categories = repository.observeCategories(includeArchived = false).first()
-            val existing = repository.observeAllTransactions().first()
-            val result = BillImportParser.parseCsv(
-                rawText = rawText,
-                categories = categories,
-                existingTransactions = existing
-            )
-            parseResultFlow.value = result
-            if (result.errorMessage != null) {
-                selectedIdsFlow.value = emptySet()
-                messageFlow.value = result.errorMessage
-            } else {
-                val newIds = result.items.filter { !it.isDuplicate }.map { it.externalId }.toSet()
-                selectedIdsFlow.value = newIds
-                messageFlow.value = "解析完成：共 ${result.items.size} 条，其中新增 ${newIds.size} 条，重复 ${result.duplicateCount} 条"
+            isParsingFileFlow.value = true
+            try {
+                lastFileNameFlow.value = fileName
+                rawCsvFlow.value = rawText
+                csvPreviewFlow.value = BillImportParser.inspectCsvTable(rawText)
+                activeTemplateIdFlow.value = null
+                categoryOverridesFlow.value = emptyMap()
+
+                val categories = repository.observeCategories(includeArchived = false).first()
+                val existing = repository.observeAllTransactions().first()
+                val result = BillImportParser.parseCsv(
+                    rawText = rawText,
+                    categories = categories,
+                    existingTransactions = existing
+                )
+                applyParseResult(result)
+            } finally {
+                isParsingFileFlow.value = false
             }
+        }
+    }
+
+    fun parseWithTemplate(
+        template: CustomCsvMappingTemplate,
+        saveTemplate: Boolean = false
+    ) {
+        val rawText = rawCsvFlow.value
+        if (rawText.isNullOrBlank()) {
+            messageFlow.value = "请先选择 CSV 文件后再应用自定义模板"
+            return
+        }
+        if (saveTemplate) {
+            templateStore?.saveTemplate(template)
+        }
+        viewModelScope.launch {
+            isParsingFileFlow.value = true
+            try {
+                activeTemplateIdFlow.value = template.id
+                categoryOverridesFlow.value = emptyMap()
+                val categories = repository.observeCategories(includeArchived = false).first()
+                val existing = repository.observeAllTransactions().first()
+                val result = BillImportParser.parseWithCustomTemplate(
+                    rawText = rawText,
+                    template = template,
+                    categories = categories,
+                    existingTransactions = existing
+                )
+                applyParseResult(result)
+            } finally {
+                isParsingFileFlow.value = false
+            }
+        }
+    }
+
+    fun deleteTemplate(templateId: String) {
+        templateStore?.deleteTemplate(templateId)
+        if (activeTemplateIdFlow.value == templateId) {
+            activeTemplateIdFlow.value = null
+        }
+        messageFlow.value = "已删除自定义模板"
+    }
+
+    fun parseBankPdfText(rawText: String, fileName: String = "") {
+        viewModelScope.launch {
+            isParsingFileFlow.value = true
+            try {
+                lastFileNameFlow.value = fileName
+                rawCsvFlow.value = null
+                csvPreviewFlow.value = null
+                activeTemplateIdFlow.value = null
+                categoryOverridesFlow.value = emptyMap()
+
+                val categories = repository.observeCategories(includeArchived = false).first()
+                val existing = repository.observeAllTransactions().first()
+                val defaultCurrency = uiState.value.accounts
+                    .firstOrNull { it.id == uiState.value.targetAccountId }
+                    ?.currencyCode
+                    ?: CurrencyConverter.DEFAULT_CURRENCY
+                val result = BillImportParser.parseBankPdfText(
+                    rawText = rawText,
+                    categories = categories,
+                    existingTransactions = existing,
+                    defaultCurrency = defaultCurrency
+                )
+                applyParseResult(result)
+            } finally {
+                isParsingFileFlow.value = false
+            }
+        }
+    }
+
+    private fun applyParseResult(result: BillParseResult) {
+        parseResultFlow.value = result
+        if (result.errorMessage != null) {
+            selectedIdsFlow.value = emptySet()
+            messageFlow.value = result.errorMessage
+        } else {
+            val newIds = result.items.filter { !it.isDuplicate }.map { it.externalId }.toSet()
+            selectedIdsFlow.value = newIds
+            messageFlow.value = "${result.source.displayName}解析完成：共 ${result.items.size} 条，新增 ${newIds.size} 条，重复 ${result.duplicateCount} 条"
         }
     }
 
@@ -307,6 +432,10 @@ class BillImportViewModel(
     fun importSelected(onDone: () -> Unit = {}) {
         val state = uiState.value
         val accountId = state.targetAccountId
+        val targetAccountCurrency = state.accounts
+            .firstOrNull { it.id == accountId }
+            ?.currencyCode
+            ?: CurrencyConverter.DEFAULT_CURRENCY
         val items = state.parseResult?.items.orEmpty()
             .filter { it.externalId in state.selectedExternalIds }
         if (accountId == null) {
@@ -326,7 +455,7 @@ class BillImportViewModel(
                         ledgerId = state.targetLedgerId,
                         type = item.type,
                         amountCents = item.amountCents,
-                        currencyCode = "CNY",
+                        currencyCode = item.currencyCode.ifBlank { targetAccountCurrency },
                         categoryId = if (item.externalId in state.categoryOverrides) {
                             state.categoryOverrides[item.externalId]
                         } else {
@@ -362,6 +491,14 @@ private data class BillSelectionState(
     val categoryOverrides: Map<String, Long?>,
     val targetAccountId: Long?,
     val targetLedgerId: Long?
+)
+
+private data class BillCsvContextState(
+    val fileName: String,
+    val rawCsvText: String?,
+    val csvPreview: CsvTablePreview?,
+    val savedTemplates: List<CustomCsvMappingTemplate>,
+    val activeTemplateId: String?
 )
 
 // ---------------------------------------------------------------------------
