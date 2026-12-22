@@ -447,7 +447,9 @@ enum class QuickCaptureSource {
     WECHAT_NOTIFICATION,
     ALIPAY_NOTIFICATION,
     SHORTCUT_INTENT,
-    MANUAL_TEXT
+    MANUAL_TEXT,
+    VOICE_INPUT,
+    OCR_RECEIPT
 }
 
 data class QuickParsedTransaction(
@@ -460,7 +462,32 @@ data class QuickParsedTransaction(
     val note: String,
     val source: QuickCaptureSource,
     val sourceLabel: String,
-    val dedupKey: String
+    val dedupKey: String,
+    val currencyCode: String = "CNY",
+    val suggestedToAccountId: Long? = null,
+    val suggestedToAccountName: String = "",
+    val suggestedTagIds: List<Long> = emptyList(),
+    val suggestedTagNames: List<String> = emptyList(),
+    val occurredAtEpochMs: Long? = null,
+    val installmentPeriods: Int? = null,
+    val installmentFeePerPeriodCents: Long = 0L,
+    val merchant: String = "",
+    val confidence: Double = 0.85
+)
+
+data class ReceiptLineItem(
+    val name: String,
+    val amountCents: Long
+)
+
+data class ReceiptOcrResult(
+    val parsed: QuickParsedTransaction,
+    val merchant: String,
+    val occurredAtEpochMs: Long?,
+    val rawText: String,
+    val lineItems: List<ReceiptLineItem> = emptyList(),
+    val candidateAmountsCents: List<Long> = emptyList(),
+    val confidence: Double = 0.8
 )
 
 @Serializable

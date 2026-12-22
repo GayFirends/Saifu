@@ -1151,6 +1151,8 @@ public enum QuickCaptureSource: String, Codable, Sendable, Hashable {
     case alipayNotification = "ALIPAY_NOTIFICATION"
     case shortcutIntent = "SHORTCUT_INTENT"
     case manualText = "MANUAL_TEXT"
+    case voiceInput = "VOICE_INPUT"
+    case ocrReceipt = "OCR_RECEIPT"
 }
 
 public struct QuickParsedTransaction: Equatable, Sendable {
@@ -1164,6 +1166,16 @@ public struct QuickParsedTransaction: Equatable, Sendable {
     public let source: QuickCaptureSource
     public let sourceLabel: String
     public let dedupKey: String
+    public let currencyCode: String
+    public let suggestedToAccountId: Int64?
+    public let suggestedToAccountName: String
+    public let suggestedTagIds: [Int64]
+    public let suggestedTagNames: [String]
+    public let occurredAtEpochMs: Int64?
+    public let installmentPeriods: Int?
+    public let installmentFeePerPeriodCents: Int64
+    public let merchant: String
+    public let confidence: Double
 
     public init(
         type: TransactionType,
@@ -1175,7 +1187,17 @@ public struct QuickParsedTransaction: Equatable, Sendable {
         note: String,
         source: QuickCaptureSource,
         sourceLabel: String,
-        dedupKey: String
+        dedupKey: String,
+        currencyCode: String = "CNY",
+        suggestedToAccountId: Int64? = nil,
+        suggestedToAccountName: String = "",
+        suggestedTagIds: [Int64] = [],
+        suggestedTagNames: [String] = [],
+        occurredAtEpochMs: Int64? = nil,
+        installmentPeriods: Int? = nil,
+        installmentFeePerPeriodCents: Int64 = 0,
+        merchant: String = "",
+        confidence: Double = 0.85
     ) {
         self.type = type
         self.amountCents = amountCents
@@ -1187,6 +1209,55 @@ public struct QuickParsedTransaction: Equatable, Sendable {
         self.source = source
         self.sourceLabel = sourceLabel
         self.dedupKey = dedupKey
+        self.currencyCode = currencyCode
+        self.suggestedToAccountId = suggestedToAccountId
+        self.suggestedToAccountName = suggestedToAccountName
+        self.suggestedTagIds = suggestedTagIds
+        self.suggestedTagNames = suggestedTagNames
+        self.occurredAtEpochMs = occurredAtEpochMs
+        self.installmentPeriods = installmentPeriods
+        self.installmentFeePerPeriodCents = installmentFeePerPeriodCents
+        self.merchant = merchant
+        self.confidence = confidence
+    }
+}
+
+public struct ReceiptLineItem: Equatable, Sendable, Hashable, Identifiable {
+    public var id: String { "\(name)-\(amountCents)" }
+    public let name: String
+    public let amountCents: Int64
+
+    public init(name: String, amountCents: Int64) {
+        self.name = name
+        self.amountCents = amountCents
+    }
+}
+
+public struct ReceiptOcrResult: Equatable, Sendable {
+    public let parsed: QuickParsedTransaction
+    public let merchant: String
+    public let occurredAtEpochMs: Int64?
+    public let rawText: String
+    public let lineItems: [ReceiptLineItem]
+    public let candidateAmountsCents: [Int64]
+    public let confidence: Double
+
+    public init(
+        parsed: QuickParsedTransaction,
+        merchant: String,
+        occurredAtEpochMs: Int64?,
+        rawText: String,
+        lineItems: [ReceiptLineItem] = [],
+        candidateAmountsCents: [Int64] = [],
+        confidence: Double = 0.80
+    ) {
+        self.parsed = parsed
+        self.merchant = merchant
+        self.occurredAtEpochMs = occurredAtEpochMs
+        self.rawText = rawText
+        self.lineItems = lineItems
+        self.candidateAmountsCents = candidateAmountsCents
+        self.confidence = confidence
     }
 }
 

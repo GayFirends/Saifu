@@ -633,4 +633,178 @@ struct SaifuCoreTests {
         #expect(storeA.snapshot.transactions.first?.note == "B端新增收入")
         #expect(merged.summary.deletedByTombstoneCount >= 1)
     }
+
+    // MARK: - Phase 4.2 Tests
+
+    @Test("Phase 4.2 QuickBookkeepingParser handles multi-currency, tags, transfers, installments, and dates")
+    func testPhase42QuickPhraseNlpUpgrade() {
+        let tz = TimeZone(identifier: "Asia/Shanghai")!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let nowDate = cal.date(from: DateComponents(year: 2026, month: 12, day: 22, hour: 14, minute: 30))!
+        let nowMs = Int64(nowDate.timeIntervalSince1970 * 1000)
+
+        let categories = DefaultSeedData.defaultCategories()
+        let accounts = [
+            Account(id: 1, name: "微信零钱", type: .digitalWallet, currencyCode: "CNY"),
+            Account(id: 2, name: "支付宝", type: .digitalWallet, currencyCode: "CNY"),
+            Account(id: 3, name: "招行储蓄卡", type: .debitCard, currencyCode: "CNY"),
+            Account(id: 4, name: "招行信用卡", type: .creditCard, currencyCode: "CNY"),
+            Account(id: 5, name: "现金", type: .cash, currencyCode: "CNY")
+        ]
+        let tags = [
+            Tag(id: 10, name: "旅行"),
+            Tag(id: 11, name: "报销"),
+            Tag(id: 12, name: "数码")
+        ]
+        let rates = CurrencyConverter.defaultCurrencies(nowEpochMs: nowMs)
+
+        let jpy = QuickBookkeepingParser.parseQuickPhrase(
+            phrase: "昨天东京拉面 1500日元 招行信用卡 #旅行 #日本",
+            categories: categories,
+            accounts: accounts,
+            source: .voiceInput,
+            nowEpochMs: nowMs,
+            tags: tags,
+            currencyRates: rates,
+            timeZone: tz
+        )
+        #expect(jpy != nil)
+        #expect(jpy?.type == TransactionType.expense)
+        #expect(jpy?.amountCents == 150_000)
+        #expect(jpy?.currencyCode == "JPY")
+        #expect(jpy?.suggestedAccountId == 4)
+        #expect(jpy?.suggestedTagIds.contains(10) == true)
+        #expect(jpy?.suggestedTagNames.contains("日本") == true)
+        let parsedDate = Date(timeIntervalSince1970: TimeInterval(jpy!.occurredAtEpochMs!) / 1000.0)
+        #expect(cal.component(.day, from: parsedDate) == 21)
+
+        let transfer = QuickBookkeepingParser.parseQuickPhrase(
+            phrase: "微信转招行储蓄卡 500",
+            categories: categories,
+            accounts: accounts,
+            nowEpochMs: nowMs,
+            tags: tags,
+            timeZone: tz
+        )
+        #expect(transfer?.type == TransactionType.transfer)
+        #expect(transfer?.amountCents == 50_000)
+        #expect(transfer?.suggestedAccountId == 1)
+        #expect(transfer?.suggestedToAccountId == 3)
+
+        let repay = QuickBookkeepingParser.parseQuickPhrase(
+            phrase: "招行储蓄卡还信用卡 3000",
+            categories: categories,
+            accounts: accounts,
+            nowEpochMs: nowMs,
+            tags: tags,
+            timeZone: tz
+        )
+        #expect(repay?.type == TransactionType.transfer)
+        #expect(repay?.amountCents == 300_000)
+        #expect(repay?.suggestedAccountId == 3)
+        #expect(repay?.suggestedToAccountId == 4)
+
+        let installment = QuickBookkeepingParser.parseQuickPhrase(
+            phrase: "3月15日 买笔记本 9600 招行信用卡 分12期 每期手续费15 #数码",
+            categories: categories,
+            accounts: accounts,
+            source: .voiceInput,
+            nowEpochMs: nowMs,
+            tags: tags,
+            currencyRates: rates,
+            timeZone: tz
+        )
+        #expect(installment?.amountCents == 960_000)
+        #expect(installment?.installmentPeriods == 12)
+        #expect(installment?.installmentFeePerPeriodCents == 1_500)
+        #expect(installment?.suggestedAccountId == 4)
+        #expect(installment?.suggestedTagIds.contains(12) == true)
+
+        let usd = QuickBookkeepingParser.parseQuickPhrase(
+            phrase: "7-11 买咖啡 $4.50",
+            categories: categories,
+            accounts: accounts,
+            nowEpochMs: nowMs,
+            currencyRates: rates,
+            timeZone: tz
+        )
+        #expect(usd?.currencyCode == "USD")
+        #expect(usd?.amountCents == 450)
+    }
+
+    @Test("Phase 4.2 ReceiptOcrParser extracts paper receipt total, payment screenshot, USD, and refund")
+    func testPhase42ReceiptOcrParser() {
+        let tz = TimeZone(identifier: "Asia/Shanghai")!
+        let categories = DefaultSeedData.defaultCategories()
+        let accounts = [
+            Account(id: 1, name: "微信零钱", type: .digitalWallet, currencyCode: "CNY"),
+            Account(id: 2, name: "支付宝", type: .digitalWallet, currencyCode: "CNY")
+        ]
+        let rates = CurrencyConverter.defaultCurrencies(nowEpochMs: 1_700_000_000_000)
+
+        let receipt = """
+        欢迎光临
+        盒马鲜生(望京店)
+        时间：2026-12-20 18:32:10
+        有机牛奶 x1 19.90
+        进口牛排 68.00
+        车厘子 45.00
+        小计：132.90
+        优惠立减：-12.00
+        实付金额：¥120.90
+        支付方式：微信支付
+        找零：0.00
+        订单号：20261220987654321
+        """
+        let result = ReceiptOcrParser.parse(
+            rawText: receipt,
+            categories: categories,
+            accounts: accounts,
+            currencyRates: rates,
+            timeZone: tz
+        )
+        #expect(result != nil)
+        #expect(result?.parsed.amountCents == 12_090)
+        #expect(result?.parsed.type == TransactionType.expense)
+        #expect(result?.merchant.contains("盒马鲜生") == true)
+        #expect(result?.parsed.suggestedAccountId == 1)
+        #expect((result?.lineItems.count ?? 0) >= 2)
+        #expect(result?.occurredAtEpochMs != nil)
+
+        let wechatShot = """
+        账单详情
+        瑞幸咖啡(国贸店)
+        -18.90
+        当前状态 支付成功
+        支付时间 2026-12-21 09:15:00
+        支付方式 微信零钱
+        """
+        let shot = ReceiptOcrParser.parse(rawText: wechatShot, categories: categories, accounts: accounts, timeZone: tz)
+        #expect(shot?.parsed.amountCents == 1_890)
+        #expect(shot?.merchant.contains("瑞幸咖啡") == true)
+
+        let usdReceipt = """
+        Blue Bottle Coffee
+        2026-12-19 10:10
+        Latte $5.75
+        Subtotal $5.75
+        Tax $0.50
+        Grand Total $6.25
+        """
+        let usd = ReceiptOcrParser.parse(rawText: usdReceipt, categories: categories, accounts: accounts, currencyRates: rates, timeZone: tz)
+        #expect(usd?.parsed.currencyCode == "USD")
+        #expect(usd?.parsed.amountCents == 625)
+
+        let refundShot = """
+        账单详情
+        商户名称：某电商平台
+        退款成功
+        +89.00
+        支付宝余额
+        """
+        let refund = ReceiptOcrParser.parse(rawText: refundShot, categories: categories, accounts: accounts, timeZone: tz)
+        #expect(refund?.parsed.type == TransactionType.refund)
+        #expect(refund?.parsed.amountCents == 8_900)
+    }
 }
