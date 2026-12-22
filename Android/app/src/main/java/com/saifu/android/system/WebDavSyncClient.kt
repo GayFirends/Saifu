@@ -81,7 +81,7 @@ object WebDavSyncClient {
             .url(urlStr)
             .method(method, body)
             .header("Authorization", Credentials.basic(config.username, config.password, StandardCharsets.UTF_8))
-            .header("User-Agent", "Saifu-Android/4.1")
+            .header("User-Agent", "Saifu-Android/4.2")
             .build()
     }
 

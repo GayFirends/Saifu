@@ -11,8 +11,8 @@ saifu/
 │   ├── 01-competitive-research.md      # 同类 App 互联网调研报告
 │   ├── 02-product-and-dev-plan.md      # 产品设计、页面流程与分阶段开发计划
 │   └── 03-architecture-and-schema.md   # 技术选型依据与跨平台数据契约（本文档）
-├── Android/                            # ✅ Android 客户端（Kotlin + Jetpack Compose + Room v4，Phase 4.1 已完成）
-├── iOS/                                # ✅ Apple 多端客户端（Swift + SwiftUI + App Intents，iOS/iPadOS/macOS，Phase 4.1 已完成）
+├── Android/                            # ✅ Android 客户端（Kotlin + Jetpack Compose + Room v4，Phase 4.2 已完成）
+├── iOS/                                # ✅ Apple 多端客户端（Swift + SwiftUI + Vision/Speech + App Intents，iOS/iPadOS/macOS，Phase 4.2 已完成）
 └── shared/                             # 🔜 可选预留：未来若升级 KMP 时从 core-domain 抽离的共享模块
 ```
 
@@ -183,3 +183,13 @@ saifu/
    - 远端快照文件位于 `<remoteFolder>/saifu-backup-v4.json`（首次升级时兼容回退读取 `<remoteFolder>/saifu-backup-v3.json`）；
    - 票据图片按内容 SHA-256 命名存储为 `<sha256>.jpg`，同步时通过 `HEAD` 探测远端是否已存在，仅 `PUT` 上传缺失文件并 `GET` 拉取远端清单中本地缺失的票据图片至 `<remoteFolder>/attachments/<sha256>.jpg`。
 4. **向后兼容**：读取历史 `schemaVersion = 1 / 2 / 3` 快照时，缺失字段（`ledgers`、`currencyRates`、`tombstones`、`attachments`、`updatedAtEpochMs` 等）均安全回退至确定性默认值，保证历史备份 100% 可恢复。
+
+### 9. Phase 4.2 端侧智能解析、高级统计与多源账单导入（零云端依赖）
+1. **端侧离线 OCR 与语音/NLP 解析**：
+   - **图像/PDF 文本提取**：Android 采用 Google ML Kit 中文/拉丁离线包（`text-recognition-chinese`）+ `PdfRenderer` 兜底，Apple 采用 `Vision` (`VNRecognizeTextRequest`) + `PDFKit`（原生文本提取，扫描页自动回退 Vision OCR），全程离线运行、零图片上传。
+   - **纯领域解析器（双端 1:1 镜像）**：`ReceiptOcrParser` 负责从无序 OCR 文本行中加权提取合计金额、候选金额列表、商户名、日期、币种、退款语义与商品行；`QuickBookkeepingParser` 扩展支持多币种（`$`/`USD`/`JPY`/`EUR`/`GBP`/`HKD` 等）、相对日期、账户间转账（`从A转到B`）、`#多标签` 与分期计划短语（`分N期 每期手续费X`）。
+2. **高级分析引擎（`LedgerAnalytics` 扩展）**：
+   - 新增 `ReportPeriodMode`（`MONTHLY` / `QUARTERLY` / `YEARLY` / `CUSTOM`）与任意日期区间汇总；
+   - 新增 **年度收支热力图**（52 周×7 天网格 + 分位数强度 0–4）、**多月资产净值历史回溯趋势**（基于当前余额与 `BalanceDeltaCalculator` 按月逆向回滚计算各月末总资产/总负债/净资产）及 **3 列现金流桑基图**（按收入分类/期初调剂 → 资金池 → 支出分类/结余构建有向流量边）。
+3. **多源账单导入与自定义 CSV 映射模板**：
+   - `BillImportParser` 统一支持微信支付 CSV、支付宝 CSV、Apple Card CSV、主流中文/通用银行 CSV、银行对账单 PDF 文本及用户自定义 `CustomCsvTemplate`（表头行号、分隔符、日期/金额/方向/商户/备注/分类/单号/币种列索引，本地分别持久化于 Android DataStore 与 Apple UserDefaults）。

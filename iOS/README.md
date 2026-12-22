@@ -1,8 +1,8 @@
 # Saifu（财簿）Apple 多端客户端（iOS / iPadOS / macOS）
 
-基于 Android 版本跨平台数据契约（Schema v1–v4）构建的纯原生 Swift + SwiftUI 客户端，遵循 Apple Human Interface Guidelines，单工程原生支持 **iOS 17+**、**iPadOS 17+** 与 **macOS 14+**。当前已完成 **Phase 1 MVP**、**Phase 2（F10–F14）**、**Phase 3（F15–F19）** 与 **Phase 4.1（同步增强与自动化记账）** 全量功能。
+基于 Android 版本跨平台数据契约（Schema v1–v4）构建的纯原生 Swift + SwiftUI 客户端，遵循 Apple Human Interface Guidelines，单工程原生支持 **iOS 17+**、**iPadOS 17+** 与 **macOS 14+**。当前已完成 **Phase 1 MVP**、**Phase 2（F10–F14）**、**Phase 3（F15–F19）**、**Phase 4.1（同步增强与自动化记账）** 与 **Phase 4.2（智能解析与交互升级）** 全量功能。
 
-## 已完成功能（v4.1.0 · Phase 1 ~ Phase 4.1）
+## 已完成功能（v4.2.0 · Phase 1 ~ Phase 4.2）
 
 - **Phase 1 核心记账**：原子余额仓储、计算器四则运算键盘、日历/多维度搜索、Swift Charts 统计图表、自定义发薪日预算周期与跨期顺延、多账户净资产、UTF-8 BOM CSV 导出与 Schema v1–v4 JSON 备份互通。
 - **F10 周期记账**：支持按天 / 工作日 / 按周 / 按月 / 按年重复规则、起止日期、启动自动补记、立即入账与启停切换。
@@ -16,6 +16,9 @@
 - **F18 WebDAV 双向增量同步与票据附件同步**：原生 `URLSession` WebDAV 客户端（Basic Auth，密码优先 Keychain 持久化），内置坚果云 / Nextcloud 快捷预设，支持连接测试（`OPTIONS`/`PROPFIND`）、Schema v4 双向增量合并（LWW + Tombstone + 离线 ID 冲突重分配）、CryptoKit SHA-256 票据图片按需上传下载（`attachments/<sha256>.jpg`）、全量 Push/Pull 及后台静默自动同步，与 Android 端 `<remoteFolder>/saifu-backup-v4.json`（兼容读取 `saifu-backup-v3.json`）完全互通。
 - **F19 WidgetKit 桌面与锁屏小组件**：内嵌 `SaifuWidget.appex` 扩展，支持小/中号桌面小组件及 iOS 锁屏矩形/圆形小组件，展示当前账本本月收支与预算进度，并通过 `saifu://quick-add?type=expense|income|transfer` 深链一键拉起记一笔弹窗（兼容应用锁解锁后自动续跳）。
 - **F20 App Intents / Siri / 快捷指令快记**：注册 `一句话记账`、`快速记一笔`、`查询本月收支` 三个系统级 App Intents 与 `SaifuShortcutsProvider` 快捷短语，配合内置「快捷指令与 Siri」引导与本地一句话解析体验页，支持 Siri 语音记账、iPhone 轻点背面/操作按钮、Apple Pay 钱包交易自动化与 macOS Spotlight 快记。
+- **F21 端侧智能采集（Apple Vision OCR & Speech 语音/NLP 快记）**：基于 `VNRecognizeTextRequest`（中英离线识别）与 `SFSpeechRecognizer` / `AVAudioEngine` 实现 100% 本地小票/截图 OCR 与语音实时转写快记；支持候选金额快捷点选、商品明细展示、可选自动附带票据凭证，以及多币种、相对日期、转账（`从A转到B`）、`#标签` 与分期语义（`分12期 每期手续费15`）自动提取入账。
+- **F22 高级报表周期与可视化图表**：统计页支持 **按月 / 按季 / 按年 / 自定义起止日期**（含快捷日期区间），新增 **52 周×7 天年度收支热力图**（分位数着色、支出/收入切换、点按单日明细）、**6/12 个月资产净值/总资产/总负债历史回溯折线曲线** 与 **3 列贝塞尔现金流桑基图**。
+- **F23 多源账单导入（CSV / PDF / 自定义映射模板）**：在微信支付与支付宝 CSV 基础上扩展支持 **Apple Card CSV**、**主流/通用银行 CSV** 与 **银行对账单 PDF**（`PDFKit` 原生文本提取 + 扫描页 `Vision` OCR 离线兜底），并提供持久化 **自定义 CSV 列映射模板编辑器**（实时表预览与试解析）。
 
 ## 目录结构
 
@@ -27,17 +30,17 @@ iOS/
 │   ├── Models/                   # 跨平台数据模型、CalendarDate 与 BackupSnapshot (Schema v1–v4 + Tombstones)
 │   ├── Utils/                    # MoneyFormatter, ExpressionEvaluator, CurrencyConverter, PinSecurityHelper
 │   ├── UseCases/                 # BalanceDelta, BudgetCycle, LedgerAnalytics, RecurringSchedule, CreditCard, Installment
-│   ├── Codec/                    # CsvBackupCodec, JsonBackupCodec (v1–v4), BillImportParser, SnapshotMerger, QuickBookkeepingParser
+│   ├── Codec/                    # CsvBackupCodec, JsonBackupCodec (v1–v4), BillImportParser, SnapshotMerger, QuickBookkeepingParser, ReceiptOcrParser
 │   ├── Seed/                     # 默认一/二级分类、账户、多账本与 11 币种汇率
 │   └── Store/                    # SaifuDataStore 离线原子持久化仓储（含 Tombstone 跟踪与双向合并落盘）
-├── Tests/SaifuCoreTests/         # Swift Testing 领域层单元测试（17 项全通过）
+├── Tests/SaifuCoreTests/         # Swift Testing 领域层单元测试（21 项全通过）
 ├── SaifuWidget/                  # WidgetKit 桌面与锁屏小组件扩展（iOS / iPadOS / macOS）
 └── SaifuApp/                     # iOS / iPadOS / macOS 自适应 SwiftUI 界面
     ├── SaifuApp.swift            # 入口、⌘N 快捷键、saifu:// 深链路由、应用锁、外部变更重载与后台 WebDAV 自动同步
     ├── Intents/                  # SaifuAppIntents.swift（App Intents / Siri / 快捷指令动作与短语）
     ├── ViewModel/SaifuAppState.swift
-    ├── Services/                 # AttachmentStorage (SHA-256), NotificationManager, AppLockController, BillFileDecoder, WebDavSyncClient, WidgetSnapshotBridge
-    ├── Components/               # 语义自适应主题、SF Symbols 映射、计算器键盘、Swift Charts
+    ├── Services/                 # AttachmentStorage (SHA-256), VisionReceiptOcrService, SpeechRecognitionService, CsvTemplateStore, NotificationManager, AppLockController, BillFileDecoder, WebDavSyncClient, WidgetSnapshotBridge
+    ├── Components/               # 语义自适应主题、SF Symbols 映射、计算器键盘、SmartCaptureSheets、Swift Charts 与 Canvas 高级图表
     └── Views/                    # 明细、记一笔、日历、搜索、统计、资产、预算、周期、分类与标签、报销、分期、多账本、币种汇率、账单导入、WebDAV、快捷指令引导、应用锁、设置
 ```
 
