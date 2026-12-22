@@ -1,7 +1,12 @@
 package com.saifu.android.ui.screens
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +30,7 @@ import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -52,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,12 +78,15 @@ import com.saifu.domain.model.Account
 import com.saifu.domain.model.Category
 import com.saifu.domain.model.CategoryType
 import com.saifu.domain.model.PendingAutoCapture
+import com.saifu.domain.model.QuickCaptureSource
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.usecase.QuickBookkeepingParser
 import com.saifu.domain.util.MoneyFormatter
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,6 +106,25 @@ fun AutoBookkeepingScreen(
     }
     var quickPhrase by remember { mutableStateOf("") }
     var editingCapture by remember { mutableStateOf<PendingAutoCapture?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                if (viewModel.parseQuickPhrase(spoken, source = QuickCaptureSource.VOICE_INPUT)) {
+                    quickPhrase = ""
+                } else {
+                    quickPhrase = spoken
+                }
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -256,10 +285,36 @@ fun AutoBookkeepingScreen(
                             OutlinedTextField(
                                 value = quickPhrase,
                                 onValueChange = { quickPhrase = it },
-                                placeholder = { Text("如：瑞幸咖啡 19.9 微信") },
+                                placeholder = { Text("如：昨天东京拉面 1500日元 #旅行") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
+                            IconButton(
+                                onClick = {
+                                    onSuppressAutoLock()
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(
+                                            RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                            RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                                        )
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.CHINA.toLanguageTag())
+                                        putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出账单")
+                                    }
+                                    try {
+                                        speechLauncher.launch(intent)
+                                    } catch (_: ActivityNotFoundException) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("当前设备无系统语音服务，可直接输入文字解析")
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Mic,
+                                    contentDescription = "语音速记",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             Button(
                                 onClick = {
                                     if (viewModel.parseQuickPhrase(quickPhrase)) {

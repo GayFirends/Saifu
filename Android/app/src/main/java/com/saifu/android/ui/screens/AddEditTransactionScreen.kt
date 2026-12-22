@@ -1,5 +1,6 @@
 package com.saifu.android.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,8 +39,10 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LocalOffer
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Settings
@@ -87,18 +90,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saifu.android.system.AttachmentStorage
+import com.saifu.android.system.ReceiptOcrService
 import com.saifu.android.ui.components.CalculatorKeyboard
 import com.saifu.android.ui.components.IconBadge
 import com.saifu.android.ui.components.IconRegistry
 import com.saifu.android.ui.components.LocalReceiptThumbnail
+import com.saifu.android.ui.components.ReceiptOcrSheet
 import com.saifu.android.ui.components.ReceiptPreviewDialog
+import com.saifu.android.ui.components.VoiceAndNlpCaptureSheet
 import com.saifu.android.ui.theme.LocalSaifuColors
 import com.saifu.android.ui.theme.parseHexColor
 import com.saifu.android.ui.viewmodel.AddEditTransactionViewModel
 import com.saifu.domain.model.Account
 import com.saifu.domain.model.AccountType
+import com.saifu.domain.model.ReceiptOcrResult
 import com.saifu.domain.model.ReimbursementStatus
 import com.saifu.domain.model.TransactionType
+import com.saifu.domain.usecase.ReceiptOcrParser
 import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.MoneyFormatter
 import kotlinx.coroutines.launch
@@ -116,6 +124,8 @@ private val OFFSET_DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 fun AddEditTransactionScreen(
     viewModel: AddEditTransactionViewModel,
     attachmentStorage: AttachmentStorage,
+    receiptOcrService: ReceiptOcrService? = null,
+    initialQuickMode: String? = null,
     onNavigateBack: () -> Unit,
     onManageCategories: () -> Unit,
     onSuppressAutoLock: () -> Unit = {}
@@ -135,6 +145,73 @@ fun AddEditTransactionScreen(
     var showReimburseDialog by remember { mutableStateOf(false) }
     var showLinkedOffsetsSheet by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
+
+    // Phase 4.2: On-device ML Kit OCR & Voice/NLP Quick Capture state
+    var showVoiceSheet by remember { mutableStateOf(initialQuickMode == "voice") }
+    var showOcrSheet by remember { mutableStateOf(initialQuickMode == "ocr") }
+    var isOcrScanning by remember { mutableStateOf(false) }
+    var ocrResult by remember { mutableStateOf<ReceiptOcrResult?>(null) }
+    var ocrError by remember { mutableStateOf<String?>(null) }
+    var ocrSourceUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun runOcrOnUri(uri: Uri) {
+        val service = receiptOcrService ?: run {
+            ocrError = "当前环境未初始化端侧 OCR 服务"
+            return
+        }
+        ocrSourceUri = uri
+        showOcrSheet = true
+        isOcrScanning = true
+        ocrError = null
+        ocrResult = null
+        scope.launch {
+            val recognition = service.recognizeTextFromUri(uri)
+            recognition.fold(
+                onSuccess = { rawText ->
+                    val currentState = viewModel.uiState.value
+                    val parsed = ReceiptOcrParser.parse(
+                        rawText = rawText,
+                        categories = currentState.activeCategories,
+                        accounts = currentState.activeAccounts,
+                        tags = currentState.activeTags,
+                        currencyRates = currentState.availableCurrencies
+                    )
+                    if (parsed == null) {
+                        ocrError = if (rawText.isBlank()) {
+                            "图片中未识别到清晰文字，请调整光线后重试"
+                        } else {
+                            "已识别文字但未提取到有效金额，请尝试拍摄包含金额的小票或账单截图"
+                        }
+                    } else {
+                        ocrResult = parsed
+                    }
+                    isOcrScanning = false
+                },
+                onFailure = { err ->
+                    ocrError = "端侧 OCR 识别失败：${err.message ?: "未知错误"}"
+                    isOcrScanning = false
+                }
+            )
+        }
+    }
+
+    val ocrGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            runOcrOnUri(uri)
+        }
+    }
+
+    val ocrCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val capturedUri = pendingCameraUri
+        if (success && capturedUri != null) {
+            runOcrOnUri(capturedUri)
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -215,6 +292,24 @@ fun AddEditTransactionScreen(
                     }
                 },
                 actions = {
+                    if (!state.isEditMode && !state.isRefundRecord) {
+                        if (receiptOcrService != null) {
+                            IconButton(onClick = { showOcrSheet = true }) {
+                                Icon(
+                                    Icons.Rounded.DocumentScanner,
+                                    contentDescription = "扫小票 OCR",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showVoiceSheet = true }) {
+                            Icon(
+                                Icons.Rounded.Mic,
+                                contentDescription = "语音与一句话速记",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     if (state.isEditMode) {
                         IconButton(onClick = { showDeleteConfirm = true }) {
                             Icon(
@@ -1032,6 +1127,88 @@ fun AddEditTransactionScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showVoiceSheet) {
+        VoiceAndNlpCaptureSheet(
+            categories = state.activeCategories,
+            accounts = state.activeAccounts,
+            tags = state.activeTags,
+            currencyRates = state.availableCurrencies,
+            onSuppressAutoLock = onSuppressAutoLock,
+            onDismiss = { showVoiceSheet = false },
+            onFillIntoEditor = { parsed ->
+                showVoiceSheet = false
+                viewModel.applySmartParsed(parsed)
+            },
+            onInstantSave = { parsed, createPlan ->
+                showVoiceSheet = false
+                viewModel.quickSaveParsed(
+                    parsed = parsed,
+                    createInstallmentPlan = createPlan,
+                    onSaved = onNavigateBack
+                )
+            }
+        )
+    }
+
+    if (showOcrSheet) {
+        ReceiptOcrSheet(
+            isScanning = isOcrScanning,
+            ocrResult = ocrResult,
+            ocrError = ocrError,
+            hasSourceImage = ocrSourceUri != null,
+            existingTags = state.activeTags,
+            onPickCamera = {
+                val service = receiptOcrService ?: return@ReceiptOcrSheet
+                onSuppressAutoLock()
+                runCatching {
+                    val uri = service.createTempCameraCaptureUri()
+                    pendingCameraUri = uri
+                    ocrCameraLauncher.launch(uri)
+                }.onFailure { err ->
+                    ocrError = "无法启动相机：${err.message}"
+                }
+            },
+            onPickGallery = {
+                onSuppressAutoLock()
+                ocrGalleryLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onDismiss = { showOcrSheet = false },
+            onFillIntoEditor = { res, finalAmountCents, attachPhoto ->
+                showOcrSheet = false
+                scope.launch {
+                    val savedPath = if (attachPhoto && ocrSourceUri != null) {
+                        attachmentStorage.importFromUri(ocrSourceUri!!).getOrNull()
+                    } else {
+                        null
+                    }
+                    viewModel.applySmartParsed(
+                        parsed = res.parsed,
+                        overrideAmountCents = finalAmountCents,
+                        attachmentPath = savedPath
+                    )
+                }
+            },
+            onInstantSave = { res, finalAmountCents, attachPhoto ->
+                showOcrSheet = false
+                scope.launch {
+                    val savedPath = if (attachPhoto && ocrSourceUri != null) {
+                        attachmentStorage.importFromUri(ocrSourceUri!!).getOrNull()
+                    } else {
+                        null
+                    }
+                    viewModel.quickSaveParsed(
+                        parsed = res.parsed,
+                        overrideAmountCents = finalAmountCents,
+                        attachmentPath = savedPath,
+                        onSaved = onNavigateBack
+                    )
+                }
             }
         )
     }

@@ -5,12 +5,16 @@ import androidx.lifecycle.viewModelScope
 import com.saifu.android.system.AutoBookkeepingStore
 import com.saifu.domain.model.Account
 import com.saifu.domain.model.Category
+import com.saifu.domain.model.CurrencyRate
 import com.saifu.domain.model.PendingAutoCapture
+import com.saifu.domain.model.QuickCaptureSource
+import com.saifu.domain.model.Tag
 import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.repository.SaifuPreferences
 import com.saifu.domain.repository.SaifuRepository
 import com.saifu.domain.usecase.QuickBookkeepingParser
+import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.MoneyFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -25,6 +29,8 @@ data class AutoBookkeepingUiState(
     val pendingCaptures: List<PendingAutoCapture> = emptyList(),
     val categories: List<Category> = emptyList(),
     val accounts: List<Account> = emptyList(),
+    val tags: List<Tag> = emptyList(),
+    val currencyRates: List<CurrencyRate> = emptyList(),
     val activeLedgerId: Long = Transaction.DEFAULT_LEDGER_ID,
     val statusMessage: String? = null
 )
@@ -42,6 +48,8 @@ class AutoBookkeepingViewModel(
         store.pendingCaptures,
         repository.observeCategories(),
         repository.observeAccounts(),
+        repository.observeTags(),
+        repository.observeCurrencyRates(),
         preferences.activeLedgerId,
         statusMessage
     ) { values ->
@@ -52,14 +60,20 @@ class AutoBookkeepingViewModel(
         val categories = values[2] as List<Category>
         @Suppress("UNCHECKED_CAST")
         val accounts = values[3] as List<Account>
-        val activeLedgerId = values[4] as Long
-        val msg = values[5] as String?
+        @Suppress("UNCHECKED_CAST")
+        val tags = values[4] as List<Tag>
+        @Suppress("UNCHECKED_CAST")
+        val rates = values[5] as List<CurrencyRate>
+        val activeLedgerId = values[6] as Long
+        val msg = values[7] as String?
 
         AutoBookkeepingUiState(
             enabled = enabled,
             pendingCaptures = pending,
             categories = categories.filter { !it.isArchived },
             accounts = accounts.filter { !it.isArchived },
+            tags = tags.filter { !it.isArchived },
+            currencyRates = rates,
             activeLedgerId = activeLedgerId,
             statusMessage = msg
         )
@@ -178,37 +192,58 @@ class AutoBookkeepingViewModel(
         statusMessage.value = "已模拟捕获：${parsed.sourceLabel} ${MoneyFormatter.formatCents(parsed.amountCents)}"
     }
 
-    fun parseQuickPhrase(phrase: String): Boolean {
+    fun parseQuickPhrase(
+        phrase: String,
+        source: QuickCaptureSource = QuickCaptureSource.MANUAL_TEXT
+    ): Boolean {
         val state = uiState.value
         val nowMs = System.currentTimeMillis()
         val parsed = QuickBookkeepingParser.parseQuickPhrase(
             phrase = phrase,
             categories = state.categories,
             accounts = state.accounts,
-            nowEpochMs = nowMs
+            source = source,
+            nowEpochMs = nowMs,
+            tags = state.tags,
+            currencyRates = state.currencyRates
         )
         if (parsed == null) {
-            statusMessage.value = "未识别到有效金额，请尝试如「午饭 35 微信」"
+            statusMessage.value = "未识别到有效金额，请尝试如「昨天东京拉面 1500日元 #旅行」"
             return false
+        }
+        val effectiveType = if (parsed.type == TransactionType.REFUND || parsed.type == TransactionType.TRANSFER) {
+            TransactionType.EXPENSE
+        } else {
+            parsed.type
+        }
+        val sourceLabel = when (source) {
+            QuickCaptureSource.VOICE_INPUT -> "语音速记"
+            QuickCaptureSource.OCR_RECEIPT -> "小票 OCR"
+            else -> "一句话快记"
+        }
+        val tagHint = if (parsed.suggestedTagNames.isNotEmpty()) {
+            " " + parsed.suggestedTagNames.joinToString(" ") { "#$it" }
+        } else {
+            ""
         }
         val capture = PendingAutoCapture(
             id = UUID.randomUUID().toString(),
             source = parsed.source,
-            sourceLabel = "一句话快记",
-            rawTitle = "本地快记解析",
+            sourceLabel = "$sourceLabel · ${parsed.currencyCode}",
+            rawTitle = sourceLabel,
             rawText = phrase.trim(),
-            type = parsed.type,
+            type = effectiveType,
             amountCents = parsed.amountCents,
             suggestedCategoryId = parsed.suggestedCategoryId,
             suggestedCategoryName = parsed.suggestedCategoryName,
             suggestedAccountId = parsed.suggestedAccountId,
             suggestedAccountName = parsed.suggestedAccountName,
-            note = parsed.note,
-            capturedAtEpochMs = nowMs,
+            note = (parsed.note + tagHint).trim(),
+            capturedAtEpochMs = parsed.occurredAtEpochMs ?: nowMs,
             dedupKey = "${parsed.dedupKey}_${nowMs % 10000}"
         )
         store.enqueue(capture)
-        statusMessage.value = "已解析到待确认列表：${MoneyFormatter.formatCents(parsed.amountCents)}"
+        statusMessage.value = "已解析到待确认列表：${CurrencyConverter.formatCents(parsed.amountCents, parsed.currencyCode)}"
         return true
     }
 

@@ -82,7 +82,7 @@ private object Routes {
     const val ASSETS = "assets"
     const val SETTINGS = "settings"
 
-    const val ADD_EDIT = "add_edit?txId={txId}&type={type}&dateMs={dateMs}"
+    const val ADD_EDIT = "add_edit?txId={txId}&type={type}&dateMs={dateMs}&mode={mode}"
     const val CALENDAR = "calendar"
     const val SEARCH = "search"
     const val BUDGET = "budget?anchor={anchor}"
@@ -111,12 +111,14 @@ private object Routes {
     fun addEdit(
         txId: Long? = null,
         type: TransactionType? = null,
-        dateMs: Long? = null
+        dateMs: Long? = null,
+        mode: String? = null
     ): String {
         val idPart = txId ?: -1L
         val typePart = type?.name ?: ""
         val datePart = dateMs ?: -1L
-        return "add_edit?txId=$idPart&type=$typePart&dateMs=$datePart"
+        val modePart = mode.orEmpty()
+        return "add_edit?txId=$idPart&type=$typePart&dateMs=$datePart&mode=$modePart"
     }
 }
 
@@ -221,7 +223,9 @@ fun SaifuAppRoot(
                     onOpenSearch = { navController.navigate(Routes.SEARCH) },
                     onOpenCalendar = { navController.navigate(Routes.CALENDAR) },
                     onOpenBudget = { anchor -> navController.navigate(Routes.budget(anchor)) },
-                    onOpenLedgers = { navController.navigate(Routes.LEDGERS) }
+                    onOpenLedgers = { navController.navigate(Routes.LEDGERS) },
+                    onQuickOcr = { navController.navigate(Routes.addEdit(mode = "ocr")) },
+                    onQuickVoice = { navController.navigate(Routes.addEdit(mode = "voice")) }
                 )
             }
 
@@ -282,12 +286,14 @@ fun SaifuAppRoot(
                 arguments = listOf(
                     navArgument("txId") { type = NavType.LongType; defaultValue = -1L },
                     navArgument("type") { type = NavType.StringType; defaultValue = "" },
-                    navArgument("dateMs") { type = NavType.LongType; defaultValue = -1L }
+                    navArgument("dateMs") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("mode") { type = NavType.StringType; defaultValue = "" }
                 )
             ) { entry ->
                 val rawId = entry.arguments?.getLong("txId") ?: -1L
                 val rawType = entry.arguments?.getString("type").orEmpty()
                 val rawDate = entry.arguments?.getLong("dateMs") ?: -1L
+                val rawMode = entry.arguments?.getString("mode").orEmpty()
                 val txId = rawId.takeIf { it > 0L }
                 val presetType = rawType.takeIf { it.isNotEmpty() }?.let {
                     runCatching { TransactionType.valueOf(it) }.getOrNull()
@@ -295,7 +301,7 @@ fun SaifuAppRoot(
                 val presetDate = rawDate.takeIf { it > 0L }
 
                 val vm: AddEditTransactionViewModel = viewModel(
-                    key = "add_edit_${rawId}_${rawType}_${rawDate}",
+                    key = "add_edit_${rawId}_${rawType}_${rawDate}_${rawMode}",
                     factory = viewModelFactory {
                         AddEditTransactionViewModel(
                             repository = container.repository,
@@ -310,6 +316,8 @@ fun SaifuAppRoot(
                 AddEditTransactionScreen(
                     viewModel = vm,
                     attachmentStorage = container.attachmentStorage,
+                    receiptOcrService = container.receiptOcrService,
+                    initialQuickMode = rawMode.takeIf { it.isNotBlank() },
                     onNavigateBack = { navController.popBackStack() },
                     onManageCategories = { navController.navigate(Routes.CATEGORIES) },
                     onSuppressAutoLock = { container.appLockController.suppressNextAutoLock() }

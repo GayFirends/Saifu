@@ -214,6 +214,10 @@ fun BillImportScreen(
                         val sourceLabel = when (parse.source) {
                             BillImportSource.WECHAT -> "微信支付账单"
                             BillImportSource.ALIPAY -> "支付宝账单"
+                            BillImportSource.APPLE_CARD -> "Apple Card 账单"
+                            BillImportSource.BANK_CSV -> "银行流水 CSV"
+                            BillImportSource.BANK_PDF -> "银行对账单 PDF"
+                            BillImportSource.CUSTOM_CSV -> "自定义 CSV 模板"
                             BillImportSource.UNKNOWN -> "通用 CSV"
                         }
                         Text(

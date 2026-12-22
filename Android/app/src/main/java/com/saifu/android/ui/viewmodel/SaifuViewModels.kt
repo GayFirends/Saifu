@@ -16,10 +16,12 @@ import com.saifu.domain.model.CreditCardStatus
 import com.saifu.domain.model.CurrencyRate
 import com.saifu.domain.model.DailySummary
 import com.saifu.domain.model.DayTransactionGroup
+import com.saifu.domain.model.InstallmentPlan
 import com.saifu.domain.model.InstallmentStatus
 import com.saifu.domain.model.Ledger
 import com.saifu.domain.model.LedgerSummary
 import com.saifu.domain.model.NetWorthSummary
+import com.saifu.domain.model.QuickParsedTransaction
 import com.saifu.domain.model.ReimbursementStatus
 import com.saifu.domain.model.SearchFilter
 import com.saifu.domain.model.StatisticsReport
@@ -719,6 +721,228 @@ class AddEditTransactionViewModel(
             repository.deleteTransaction(id)
             onDeleted()
         }
+    }
+
+    /**
+     * Populates the editor form from an on-device Voice/NLP or ML Kit Receipt OCR result.
+     * Automatically creates any new #hashtag tags mentioned in the parsed result.
+     */
+    fun applySmartParsed(
+        parsed: QuickParsedTransaction,
+        overrideAmountCents: Long? = null,
+        attachmentPath: String? = null
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val effectiveAmount = overrideAmountCents?.takeIf { it > 0L } ?: parsed.amountCents
+            // Standalone REFUND requires a relatedTransactionId; map to INCOME when creating fresh
+            val effectiveType = if (parsed.type == TransactionType.REFUND && !state.isRefundRecord) {
+                TransactionType.INCOME
+            } else {
+                parsed.type
+            }
+            val resolvedTagIds = resolveOrCreateTagIds(parsed, state.activeTags)
+
+            _uiState.update { current ->
+                val matchingCats = when (effectiveType) {
+                    TransactionType.EXPENSE, TransactionType.REFUND ->
+                        current.activeCategories.filter { it.type == CategoryType.EXPENSE }
+                    TransactionType.INCOME ->
+                        current.activeCategories.filter { it.type == CategoryType.INCOME }
+                    TransactionType.TRANSFER -> emptyList()
+                }
+                val resolvedCategoryId = if (effectiveType == TransactionType.TRANSFER) {
+                    null
+                } else {
+                    parsed.suggestedCategoryId?.takeIf { id -> matchingCats.any { it.id == id } }
+                        ?: current.selectedCategoryId?.takeIf { id -> matchingCats.any { it.id == id } }
+                        ?: matchingCats.firstOrNull { it.parentId == null }?.id
+                }
+                val resolvedAccountId = parsed.suggestedAccountId
+                    ?.takeIf { id -> current.activeAccounts.any { it.id == id } }
+                    ?: current.selectedAccountId
+                    ?: current.activeAccounts.firstOrNull()?.id
+                val resolvedToAccountId = if (effectiveType == TransactionType.TRANSFER) {
+                    parsed.suggestedToAccountId
+                        ?.takeIf { id -> id != resolvedAccountId && current.activeAccounts.any { it.id == id } }
+                        ?: current.selectedToAccountId?.takeIf { it != resolvedAccountId }
+                        ?: current.activeAccounts.firstOrNull { it.id != resolvedAccountId }?.id
+                } else {
+                    current.selectedToAccountId
+                }
+                val nextAttachments = if (!attachmentPath.isNullOrBlank() && attachmentPath !in current.attachmentPaths) {
+                    current.attachmentPaths + attachmentPath
+                } else {
+                    current.attachmentPaths
+                }
+                val refundNotice = if (parsed.type == TransactionType.REFUND && !current.isRefundRecord) {
+                    "已识别退款并填入为收入；如需抵扣原支出请在原账单详情点击「退款」"
+                } else {
+                    "已自动填入识别结果，可继续微调后保存"
+                }
+
+                current.copy(
+                    type = effectiveType,
+                    amountExpression = MoneyFormatter.formatEditableYuan(effectiveAmount),
+                    currencyCode = parsed.currencyCode.ifBlank { current.currencyCode },
+                    selectedCategoryId = resolvedCategoryId,
+                    selectedAccountId = resolvedAccountId,
+                    selectedToAccountId = resolvedToAccountId,
+                    occurredAtEpochMs = parsed.occurredAtEpochMs ?: current.occurredAtEpochMs,
+                    note = parsed.note.ifBlank { parsed.merchant.orEmpty() },
+                    selectedTagIds = resolvedTagIds,
+                    attachmentPaths = nextAttachments,
+                    statusMessage = refundNotice,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    /**
+     * One-tap save directly from Voice/NLP or Receipt OCR confirmation sheet.
+     * Supports creating an [InstallmentPlan] directly when installment periods were parsed.
+     */
+    fun quickSaveParsed(
+        parsed: QuickParsedTransaction,
+        overrideAmountCents: Long? = null,
+        attachmentPath: String? = null,
+        createInstallmentPlan: Boolean = false,
+        onSaved: () -> Unit
+    ) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val effectiveAmount = overrideAmountCents?.takeIf { it > 0L } ?: parsed.amountCents
+            if (effectiveAmount <= 0L) {
+                _uiState.update { it.copy(errorMessage = "金额必须大于 0") }
+                return@launch
+            }
+
+            val effectiveType = if (parsed.type == TransactionType.REFUND) {
+                TransactionType.INCOME
+            } else {
+                parsed.type
+            }
+            val accountId = parsed.suggestedAccountId
+                ?.takeIf { id -> state.activeAccounts.any { it.id == id } }
+                ?: state.selectedAccountId
+                ?: state.activeAccounts.firstOrNull()?.id
+                ?: run {
+                    _uiState.update { it.copy(errorMessage = "请先创建一个账户") }
+                    return@launch
+                }
+
+            val matchingCats = when (effectiveType) {
+                TransactionType.EXPENSE, TransactionType.REFUND ->
+                    state.activeCategories.filter { it.type == CategoryType.EXPENSE }
+                TransactionType.INCOME ->
+                    state.activeCategories.filter { it.type == CategoryType.INCOME }
+                TransactionType.TRANSFER -> emptyList()
+            }
+            val categoryId = if (effectiveType == TransactionType.TRANSFER) {
+                null
+            } else {
+                parsed.suggestedCategoryId?.takeIf { id -> matchingCats.any { it.id == id } }
+                    ?: matchingCats.firstOrNull { it.parentId == null }?.id
+            }
+
+            val occurredMs = parsed.occurredAtEpochMs ?: System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+
+            _uiState.update { it.copy(isSaving = true, errorMessage = null) }
+            try {
+                if (createInstallmentPlan && parsed.installmentPeriods != null && parsed.installmentPeriods!! >= 2) {
+                    val startDate = Instant.ofEpochMilli(occurredMs)
+                        .atZone(ZoneId.systemDefault())
+                        .toLocalDate()
+                        .toString()
+                    val creditAccountId = parsed.suggestedAccountId
+                        ?.takeIf { id -> state.activeAccounts.any { it.id == id } }
+                        ?: state.activeAccounts.firstOrNull { it.type == AccountType.CREDIT_CARD }?.id
+                        ?: accountId
+                    val planCatId = categoryId
+                        ?: state.activeCategories.firstOrNull { it.type == CategoryType.EXPENSE && it.parentId == null }?.id
+                        ?: 1L
+                    val plan = InstallmentPlan(
+                        ledgerId = state.ledgerId,
+                        name = parsed.note.ifBlank { parsed.merchant ?: "分期消费" },
+                        accountId = creditAccountId,
+                        categoryId = planCatId,
+                        totalPrincipalCents = effectiveAmount,
+                        totalPeriods = parsed.installmentPeriods!!,
+                        completedPeriods = 0,
+                        feePerPeriodCents = parsed.installmentFeePerPeriodCents,
+                        startDateIso = startDate,
+                        nextDueDateIso = startDate,
+                        autoPost = true,
+                        status = InstallmentStatus.ACTIVE,
+                        note = parsed.note,
+                        createdAtEpochMs = nowMs,
+                        updatedAtEpochMs = nowMs
+                    )
+                    repository.upsertInstallmentPlan(plan)
+                    _uiState.update { it.copy(isSaving = false, statusMessage = "已创建 ${plan.totalPeriods} 期分期计划") }
+                    onSaved()
+                    return@launch
+                }
+
+                val tagIds = resolveOrCreateTagIds(parsed, state.activeTags)
+                val toAccountId = if (effectiveType == TransactionType.TRANSFER) {
+                    parsed.suggestedToAccountId
+                        ?.takeIf { id -> id != accountId && state.activeAccounts.any { it.id == id } }
+                        ?: state.activeAccounts.firstOrNull { it.id != accountId }?.id
+                } else {
+                    null
+                }
+                val tx = Transaction(
+                    ledgerId = state.ledgerId,
+                    type = effectiveType,
+                    amountCents = effectiveAmount,
+                    currencyCode = parsed.currencyCode.ifBlank { "CNY" },
+                    categoryId = categoryId,
+                    accountId = accountId,
+                    toAccountId = toAccountId,
+                    occurredAtEpochMs = occurredMs,
+                    note = parsed.note.ifBlank { parsed.merchant.orEmpty() },
+                    tagIds = tagIds,
+                    attachmentPaths = if (!attachmentPath.isNullOrBlank()) listOf(attachmentPath) else emptyList(),
+                    createdAtEpochMs = nowMs,
+                    updatedAtEpochMs = nowMs
+                )
+                val err = BalanceDeltaCalculator.validateTransaction(tx)
+                if (err != null) {
+                    _uiState.update { it.copy(isSaving = false, errorMessage = err) }
+                    return@launch
+                }
+                repository.addTransaction(tx)
+                _uiState.update { it.copy(isSaving = false) }
+                onSaved()
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSaving = false, errorMessage = e.message ?: "保存失败") }
+            }
+        }
+    }
+
+    private suspend fun resolveOrCreateTagIds(
+        parsed: QuickParsedTransaction,
+        existingTags: List<Tag>
+    ): List<Long> {
+        val resultIds = parsed.suggestedTagIds.toMutableList()
+        val existingByName = existingTags.associateBy { it.name.trim().lowercase() }
+        for (tagName in parsed.suggestedTagNames) {
+            val clean = tagName.trim()
+            if (clean.isEmpty()) continue
+            val existing = existingByName[clean.lowercase()]
+            if (existing != null) {
+                if (existing.id !in resultIds) resultIds.add(existing.id)
+            } else {
+                val createdId = repository.upsertTag(
+                    Tag(name = clean, colorHex = "#0F766E", sortOrder = existingTags.size + resultIds.size + 1)
+                )
+                if (createdId !in resultIds) resultIds.add(createdId)
+            }
+        }
+        return resultIds.distinct()
     }
 }
 
