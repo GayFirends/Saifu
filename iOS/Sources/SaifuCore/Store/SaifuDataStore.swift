@@ -750,12 +750,15 @@ public final class SaifuDataStore {
                 ?? item.suggestedCategoryId
                 ?? (item.type == .expense ? fallbackExpenseCatId : fallbackIncomeCatId)
 
+            let effectiveCurrency = item.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? account.currencyCode
+                : item.currencyCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let tx = Transaction(
                 id: nextId,
                 ledgerId: ledgerId,
                 type: item.type,
                 amountCents: item.amountCents,
-                currencyCode: account.currencyCode,
+                currencyCode: effectiveCurrency,
                 categoryId: resolvedCatId,
                 accountId: accountId,
                 occurredAtEpochMs: item.occurredAtEpochMs,

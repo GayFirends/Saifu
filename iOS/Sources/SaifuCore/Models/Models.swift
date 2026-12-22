@@ -920,12 +920,20 @@ public struct SearchFilter: Equatable, Sendable {
 public enum BillImportSource: String, Codable, Sendable, Hashable {
     case wechat = "WECHAT"
     case alipay = "ALIPAY"
+    case appleCard = "APPLE_CARD"
+    case bankCsv = "BANK_CSV"
+    case bankPdf = "BANK_PDF"
+    case customCsv = "CUSTOM_CSV"
     case unknown = "UNKNOWN"
 
     public var displayName: String {
         switch self {
         case .wechat: return "微信支付"
         case .alipay: return "支付宝"
+        case .appleCard: return "Apple Card"
+        case .bankCsv: return "银行流水 CSV"
+        case .bankPdf: return "银行账单 PDF"
+        case .customCsv: return "自定义 CSV 模板"
         case .unknown: return "未知来源"
         }
     }
@@ -945,6 +953,7 @@ public struct ImportedBillItem: Identifiable, Equatable, Hashable, Sendable {
     public let suggestedCategoryName: String
     public let note: String
     public let isDuplicate: Bool
+    public let currencyCode: String
 
     public init(
         externalId: String,
@@ -958,7 +967,8 @@ public struct ImportedBillItem: Identifiable, Equatable, Hashable, Sendable {
         suggestedCategoryId: Int64?,
         suggestedCategoryName: String,
         note: String,
-        isDuplicate: Bool
+        isDuplicate: Bool,
+        currencyCode: String = "CNY"
     ) {
         self.externalId = externalId
         self.source = source
@@ -972,6 +982,7 @@ public struct ImportedBillItem: Identifiable, Equatable, Hashable, Sendable {
         self.suggestedCategoryName = suggestedCategoryName
         self.note = note
         self.isDuplicate = isDuplicate
+        self.currencyCode = currencyCode
     }
 }
 
@@ -994,6 +1005,235 @@ public struct BillParseResult: Equatable, Sendable {
         self.skippedCount = skippedCount
         self.duplicateCount = duplicateCount
         self.errorMessage = errorMessage
+    }
+}
+
+public struct CustomCsvMappingTemplate: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var headerRowIndex: Int
+    public var dateColumnIndex: Int
+    public var amountColumnIndex: Int
+    public var directionColumnIndex: Int?
+    public var incomeAmountColumnIndex: Int?
+    public var counterpartyColumnIndex: Int?
+    public var descriptionColumnIndex: Int?
+    public var categoryColumnIndex: Int?
+    public var noteColumnIndex: Int?
+    public var currencyColumnIndex: Int?
+    public var defaultCurrencyCode: String
+    public var expenseKeywords: [String]
+    public var incomeKeywords: [String]
+    public var positiveAmountIsExpense: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        headerRowIndex: Int = 0,
+        dateColumnIndex: Int,
+        amountColumnIndex: Int,
+        directionColumnIndex: Int? = nil,
+        incomeAmountColumnIndex: Int? = nil,
+        counterpartyColumnIndex: Int? = nil,
+        descriptionColumnIndex: Int? = nil,
+        categoryColumnIndex: Int? = nil,
+        noteColumnIndex: Int? = nil,
+        currencyColumnIndex: Int? = nil,
+        defaultCurrencyCode: String = "CNY",
+        expenseKeywords: [String] = ["支出", "消费", "借", "借方", "Purchase", "Debit", "转出", "扣款"],
+        incomeKeywords: [String] = ["收入", "转入", "贷", "贷方", "Credit", "Refund", "存入", "工资", "利息"],
+        positiveAmountIsExpense: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.headerRowIndex = headerRowIndex
+        self.dateColumnIndex = dateColumnIndex
+        self.amountColumnIndex = amountColumnIndex
+        self.directionColumnIndex = directionColumnIndex
+        self.incomeAmountColumnIndex = incomeAmountColumnIndex
+        self.counterpartyColumnIndex = counterpartyColumnIndex
+        self.descriptionColumnIndex = descriptionColumnIndex
+        self.categoryColumnIndex = categoryColumnIndex
+        self.noteColumnIndex = noteColumnIndex
+        self.currencyColumnIndex = currencyColumnIndex
+        self.defaultCurrencyCode = defaultCurrencyCode
+        self.expenseKeywords = expenseKeywords
+        self.incomeKeywords = incomeKeywords
+        self.positiveAmountIsExpense = positiveAmountIsExpense
+    }
+}
+
+public struct CsvTablePreview: Equatable, Sendable {
+    public let headerRowIndex: Int
+    public let headers: [String]
+    public let sampleRows: [[String]]
+    public let totalDataRows: Int
+
+    public init(
+        headerRowIndex: Int,
+        headers: [String],
+        sampleRows: [[String]],
+        totalDataRows: Int
+    ) {
+        self.headerRowIndex = headerRowIndex
+        self.headers = headers
+        self.sampleRows = sampleRows
+        self.totalDataRows = totalDataRows
+    }
+}
+
+public enum ReportPeriodMode: String, Codable, CaseIterable, Sendable, Hashable {
+    case monthly = "MONTHLY"
+    case quarterly = "QUARTERLY"
+    case yearly = "YEARLY"
+    case custom = "CUSTOM"
+
+    public var displayName: String {
+        switch self {
+        case .monthly: return "按月"
+        case .quarterly: return "按季"
+        case .yearly: return "按年"
+        case .custom: return "自定义"
+        }
+    }
+}
+
+public struct HeatmapDayCell: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { dateIso }
+    public let dateIso: String
+    public let month: Int
+    public let dayOfMonth: Int
+    public let dayOfWeek: Int // 1=Mon..7=Sun
+    public let expenseCents: Int64
+    public let incomeCents: Int64
+    public let expenseLevel: Int // 0..4
+    public let incomeLevel: Int // 0..4
+    public let count: Int
+
+    public init(
+        dateIso: String,
+        month: Int,
+        dayOfMonth: Int,
+        dayOfWeek: Int,
+        expenseCents: Int64,
+        incomeCents: Int64,
+        expenseLevel: Int,
+        incomeLevel: Int,
+        count: Int
+    ) {
+        self.dateIso = dateIso
+        self.month = month
+        self.dayOfMonth = dayOfMonth
+        self.dayOfWeek = dayOfWeek
+        self.expenseCents = expenseCents
+        self.incomeCents = incomeCents
+        self.expenseLevel = expenseLevel
+        self.incomeLevel = incomeLevel
+        self.count = count
+    }
+}
+
+public struct AnnualHeatmapData: Equatable, Sendable {
+    public let year: Int
+    public let cells: [HeatmapDayCell]
+    public let maxDailyExpenseCents: Int64
+    public let maxDailyIncomeCents: Int64
+    public let totalExpenseCents: Int64
+    public let totalIncomeCents: Int64
+    public let activeDaysCount: Int
+
+    public init(
+        year: Int,
+        cells: [HeatmapDayCell],
+        maxDailyExpenseCents: Int64,
+        maxDailyIncomeCents: Int64,
+        totalExpenseCents: Int64,
+        totalIncomeCents: Int64,
+        activeDaysCount: Int
+    ) {
+        self.year = year
+        self.cells = cells
+        self.maxDailyExpenseCents = maxDailyExpenseCents
+        self.maxDailyIncomeCents = maxDailyIncomeCents
+        self.totalExpenseCents = totalExpenseCents
+        self.totalIncomeCents = totalIncomeCents
+        self.activeDaysCount = activeDaysCount
+    }
+}
+
+public struct NetWorthPoint: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { key }
+    public let key: String
+    public let label: String
+    public let assetsCents: Int64
+    public let liabilitiesCents: Int64
+    public let netWorthCents: Int64
+
+    public init(
+        key: String,
+        label: String,
+        assetsCents: Int64,
+        liabilitiesCents: Int64,
+        netWorthCents: Int64
+    ) {
+        self.key = key
+        self.label = label
+        self.assetsCents = assetsCents
+        self.liabilitiesCents = liabilitiesCents
+        self.netWorthCents = netWorthCents
+    }
+}
+
+public struct SankeyNode: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let label: String
+    public let column: Int // 0=left inflow, 1=middle pool, 2=right outflow
+    public let amountCents: Int64
+    public let colorHex: String
+
+    public init(id: String, label: String, column: Int, amountCents: Int64, colorHex: String) {
+        self.id = id
+        self.label = label
+        self.column = column
+        self.amountCents = amountCents
+        self.colorHex = colorHex
+    }
+}
+
+public struct SankeyLink: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { "\(fromId)->\(toId)" }
+    public let fromId: String
+    public let toId: String
+    public let amountCents: Int64
+    public let colorHex: String
+
+    public init(fromId: String, toId: String, amountCents: Int64, colorHex: String) {
+        self.fromId = fromId
+        self.toId = toId
+        self.amountCents = amountCents
+        self.colorHex = colorHex
+    }
+}
+
+public struct CashFlowSankeyData: Equatable, Sendable {
+    public let totalIncomeCents: Int64
+    public let totalExpenseCents: Int64
+    public let netSurplusCents: Int64
+    public let nodes: [SankeyNode]
+    public let links: [SankeyLink]
+
+    public init(
+        totalIncomeCents: Int64,
+        totalExpenseCents: Int64,
+        netSurplusCents: Int64,
+        nodes: [SankeyNode],
+        links: [SankeyLink]
+    ) {
+        self.totalIncomeCents = totalIncomeCents
+        self.totalExpenseCents = totalExpenseCents
+        self.netSurplusCents = netSurplusCents
+        self.nodes = nodes
+        self.links = links
     }
 }
 

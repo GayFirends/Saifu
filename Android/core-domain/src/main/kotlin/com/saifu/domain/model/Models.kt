@@ -84,7 +84,22 @@ data class CurrencyRate(
 enum class BillImportSource {
     WECHAT,
     ALIPAY,
-    UNKNOWN
+    APPLE_CARD,
+    BANK_CSV,
+    BANK_PDF,
+    CUSTOM_CSV,
+    UNKNOWN;
+
+    val displayName: String
+        get() = when (this) {
+            WECHAT -> "微信支付"
+            ALIPAY -> "支付宝"
+            APPLE_CARD -> "Apple Card"
+            BANK_CSV -> "银行流水 CSV"
+            BANK_PDF -> "银行账单 PDF"
+            CUSTOM_CSV -> "自定义 CSV 模板"
+            UNKNOWN -> "未知来源"
+        }
 }
 
 data class ImportedBillItem(
@@ -99,7 +114,8 @@ data class ImportedBillItem(
     val suggestedCategoryId: Long?,
     val suggestedCategoryName: String,
     val note: String,
-    val isDuplicate: Boolean = false
+    val isDuplicate: Boolean = false,
+    val currencyCode: String = "CNY"
 )
 
 data class BillParseResult(
@@ -108,6 +124,33 @@ data class BillParseResult(
     val skippedCount: Int,
     val duplicateCount: Int,
     val errorMessage: String? = null
+)
+
+@Serializable
+data class CustomCsvMappingTemplate(
+    val id: String,
+    val name: String,
+    val headerRowIndex: Int = 0,
+    val dateColumnIndex: Int,
+    val amountColumnIndex: Int,
+    val directionColumnIndex: Int? = null,
+    val incomeAmountColumnIndex: Int? = null,
+    val counterpartyColumnIndex: Int? = null,
+    val descriptionColumnIndex: Int? = null,
+    val categoryColumnIndex: Int? = null,
+    val noteColumnIndex: Int? = null,
+    val currencyColumnIndex: Int? = null,
+    val defaultCurrencyCode: String = "CNY",
+    val expenseKeywords: List<String> = listOf("支出", "消费", "借", "借方", "Purchase", "Debit", "转出", "扣款"),
+    val incomeKeywords: List<String> = listOf("收入", "转入", "贷", "贷方", "Credit", "Refund", "存入", "工资", "利息"),
+    val positiveAmountIsExpense: Boolean = false
+)
+
+data class CsvTablePreview(
+    val headerRowIndex: Int,
+    val headers: List<String>,
+    val sampleRows: List<List<String>>,
+    val totalDataRows: Int
 )
 
 data class WebDavConfig(
@@ -389,6 +432,67 @@ data class StatisticsReport(
     val averageCents: Long,
     val categoryStats: List<CategoryStat>,
     val trendBuckets: List<TrendBucket>
+)
+
+@Serializable
+enum class ReportPeriodMode {
+    MONTHLY,
+    QUARTERLY,
+    YEARLY,
+    CUSTOM
+}
+
+data class HeatmapDayCell(
+    val dateIso: String,
+    val month: Int,
+    val dayOfMonth: Int,
+    val dayOfWeek: Int, // 1=Mon..7=Sun
+    val expenseCents: Long,
+    val incomeCents: Long,
+    val expenseLevel: Int, // 0..4
+    val incomeLevel: Int, // 0..4
+    val count: Int
+)
+
+data class AnnualHeatmapData(
+    val year: Int,
+    val cells: List<HeatmapDayCell>,
+    val maxDailyExpenseCents: Long,
+    val maxDailyIncomeCents: Long,
+    val totalExpenseCents: Long,
+    val totalIncomeCents: Long,
+    val activeDaysCount: Int
+)
+
+data class NetWorthPoint(
+    val key: String, // "YYYY-MM"
+    val label: String,
+    val assetsCents: Long,
+    val liabilitiesCents: Long,
+    val netWorthCents: Long
+)
+
+data class SankeyNode(
+    val id: String,
+    val label: String,
+    val column: Int, // 0=left inflow, 1=middle pool, 2=right outflow
+    val amountCents: Long,
+    val colorHex: String
+)
+
+data class SankeyLink(
+    val fromId: String,
+    val toId: String,
+    val amountCents: Long,
+    val colorHex: String
+)
+
+data class CashFlowSankeyData(
+    val totalIncomeCents: Long,
+    val totalExpenseCents: Long,
+    val netSurplusCents: Long,
+    val nodes: List<SankeyNode>,
+    val links: List<SankeyLink>
 )
 
 data class SearchFilter(

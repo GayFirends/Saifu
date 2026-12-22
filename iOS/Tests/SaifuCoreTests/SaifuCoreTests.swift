@@ -807,4 +807,238 @@ struct SaifuCoreTests {
         #expect(refund?.parsed.type == TransactionType.refund)
         #expect(refund?.parsed.amountCents == 8_900)
     }
+
+    @Test("Phase 4.2 LedgerAnalytics builds quarterly/range stats, annual heatmap, net worth rollback trend, and cash flow sankey")
+    func testPhase42AdvancedAnalytics() {
+        let tz = TimeZone(identifier: "Asia/Shanghai")!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        func ms(_ y: Int, _ m: Int, _ d: Int) -> Int64 {
+            let dt = cal.date(from: DateComponents(year: y, month: m, day: d, hour: 12))!
+            return Int64(dt.timeIntervalSince1970 * 1000)
+        }
+
+        let categories = DefaultSeedData.defaultCategories()
+        let rateMap = Dictionary(uniqueKeysWithValues: CurrencyConverter.defaultCurrencies().map { ($0.currencyCode, $0) })
+
+        // Live balances at end of Dec 2026:
+        // Acc 1 (CNY debit): started 100,000 (¥1000) -> +50,000 (Oct income) - 10,000 (Nov expense) - 5,000 (Dec expense) + 1,000 (Dec refund) = 136,000
+        // Acc 2 (CNY credit): started 0 -> -20,000 (Nov expense) + 10,000 (Dec transfer from acc 1) = -10,000
+        // Wait: if Dec transfer 10,000 from acc 1 -> acc 2:
+        // Acc 1 live = 136,000 - 10,000 = 126,000; Acc 2 live = -10,000
+        let testAccounts = [
+            Account(id: 1, name: "储蓄卡", type: .debitCard, balanceCents: 126_000, currencyCode: "CNY", includeInNetWorth: true),
+            Account(id: 2, name: "信用卡", type: .creditCard, balanceCents: -10_000, currencyCode: "CNY", includeInNetWorth: true)
+        ]
+
+        let txs: [Transaction] = [
+            Transaction(id: 1, type: .income, amountCents: 50_000, currencyCode: "CNY", categoryId: 101, accountId: 1, occurredAtEpochMs: ms(2026, 10, 5), note: "工资"),
+            Transaction(id: 2, type: .expense, amountCents: 10_000, currencyCode: "CNY", categoryId: 1, accountId: 1, occurredAtEpochMs: ms(2026, 11, 10), note: "聚餐"),
+            Transaction(id: 3, type: .expense, amountCents: 20_000, currencyCode: "CNY", categoryId: 2, accountId: 2, occurredAtEpochMs: ms(2026, 11, 20), note: "机票"),
+            Transaction(id: 4, type: .expense, amountCents: 5_000, currencyCode: "CNY", categoryId: 1, accountId: 1, occurredAtEpochMs: ms(2026, 12, 5), note: "火锅"),
+            Transaction(id: 5, type: .refund, amountCents: 1_000, currencyCode: "CNY", categoryId: 1, accountId: 1, occurredAtEpochMs: ms(2026, 12, 5), note: "优惠退款", relatedTransactionId: 4),
+            Transaction(id: 6, type: .transfer, amountCents: 10_000, currencyCode: "CNY", categoryId: nil, accountId: 1, toAccountId: 2, occurredAtEpochMs: ms(2026, 12, 15), note: "还信用卡")
+        ]
+
+        // 1. Quarterly statistics (Q4 2026: Oct-Dec)
+        let q4 = LedgerAnalytics.buildQuarterlyStatistics(
+            year: 2026,
+            quarter: 4,
+            type: .expense,
+            transactions: txs,
+            categories: categories,
+            calendar: cal,
+            baseCurrencyCode: "CNY",
+            rates: rateMap
+        )
+        // Net expense = 10,000 + 20,000 + 5,000 - 1,000 = 34,000
+        #expect(q4.totalAmountCents == 34_000)
+        #expect(q4.trendBuckets.count == 3)
+        #expect(q4.trendBuckets[0].amountCents == 0)
+        #expect(q4.trendBuckets[1].amountCents == 30_000)
+        #expect(q4.trendBuckets[2].amountCents == 4_000)
+
+        // 2. Custom range statistics: <= 45d (daily), 46..180d (weekly), >180d (monthly)
+        let shortRange = LedgerAnalytics.buildRangeStatistics(
+            startDate: cal.date(from: DateComponents(year: 2026, month: 12, day: 1))!,
+            endDateInclusive: cal.date(from: DateComponents(year: 2026, month: 12, day: 10))!,
+            type: .expense,
+            transactions: txs,
+            categories: categories,
+            calendar: cal
+        )
+        #expect(shortRange.trendBuckets.count == 10)
+        #expect(shortRange.totalAmountCents == 4_000)
+
+        let midRange = LedgerAnalytics.buildRangeStatistics(
+            startDate: cal.date(from: DateComponents(year: 2026, month: 10, day: 1))!,
+            endDateInclusive: cal.date(from: DateComponents(year: 2026, month: 12, day: 20))!,
+            type: .expense,
+            transactions: txs,
+            categories: categories,
+            calendar: cal
+        )
+        #expect(midRange.trendBuckets.count == 12) // 81 days -> ceil(81/7) = 12 weeks
+        #expect(midRange.totalAmountCents == 34_000)
+
+        let longRange = LedgerAnalytics.buildRangeStatistics(
+            startDate: cal.date(from: DateComponents(year: 2026, month: 1, day: 1))!,
+            endDateInclusive: cal.date(from: DateComponents(year: 2026, month: 12, day: 31))!,
+            type: .expense,
+            transactions: txs,
+            categories: categories,
+            calendar: cal
+        )
+        #expect(longRange.trendBuckets.count == 12)
+
+        // 3. Annual heatmap
+        let heatmap = LedgerAnalytics.buildAnnualHeatmap(year: 2026, transactions: txs, calendar: cal)
+        #expect(heatmap.cells.count == 365)
+        #expect(heatmap.totalExpenseCents == 34_000)
+        #expect(heatmap.totalIncomeCents == 50_000)
+        #expect(heatmap.maxDailyExpenseCents == 20_000)
+        #expect(heatmap.activeDaysCount == 5)
+        let dec5 = heatmap.cells.first(where: { $0.dateIso == "2026-12-05" })
+        #expect(dec5?.expenseCents == 4_000)
+        #expect((dec5?.expenseLevel ?? 0) >= 1)
+
+        // 4. Historical Net Worth Trend (4 months: Sep, Oct, Nov, Dec 2026)
+        let trend = LedgerAnalytics.buildNetWorthTrend(
+            accounts: testAccounts,
+            allTransactions: txs,
+            endYearMonth: YearMonthKey(year: 2026, month: 12),
+            monthsCount: 4,
+            calendar: cal,
+            baseCurrencyCode: "CNY",
+            rates: rateMap
+        )
+        #expect(trend.count == 4)
+        // Sep end (initial): acc1=100,000, acc2=0 -> NW=100,000
+        #expect(trend[0].netWorthCents == 100_000)
+        // Oct end (+50k income): acc1=150,000, acc2=0 -> NW=150,000
+        #expect(trend[1].netWorthCents == 150_000)
+        // Nov end (-10k acc1, -20k acc2): assets=140,000, liabilities=20,000 -> NW=120,000
+        #expect(trend[2].assetsCents == 140_000)
+        #expect(trend[2].liabilitiesCents == 20_000)
+        #expect(trend[2].netWorthCents == 120_000)
+        // Dec end (-4k net acc1, 10k transfer acc1->acc2): assets=126,000, liabilities=10,000 -> NW=116,000
+        #expect(trend[3].assetsCents == 126_000)
+        #expect(trend[3].liabilitiesCents == 10_000)
+        #expect(trend[3].netWorthCents == 116_000)
+
+        // 5. Cash Flow Sankey (Surplus case: 50k income, 34k expense -> 16k surplus)
+        let sankey = LedgerAnalytics.buildCashFlowSankey(transactions: txs, categories: categories)
+        #expect(sankey.totalIncomeCents == 50_000)
+        #expect(sankey.totalExpenseCents == 34_000)
+        #expect(sankey.netSurplusCents == 16_000)
+        #expect(sankey.nodes.contains(where: { $0.id == "pool" && $0.amountCents == 50_000 }))
+        #expect(sankey.nodes.contains(where: { $0.id == "out_surplus" && $0.amountCents == 16_000 }))
+
+        // Deficit case: expense > income -> "in_deficit" node
+        let deficitSankey = LedgerAnalytics.buildCashFlowSankey(
+            transactions: Array(txs.dropFirst()), // drop the 50k income
+            categories: categories
+        )
+        #expect(deficitSankey.nodes.contains(where: { $0.id == "in_deficit" && $0.amountCents == 34_000 }))
+    }
+
+    @Test("Phase 4.2 BillImportParser supports Apple Card CSV, Bank CSV, Bank PDF text, and Custom CSV templates")
+    func testPhase42MultiPlatformBillImport() throws {
+        let tz = TimeZone(identifier: "Asia/Shanghai")!
+        let categories = DefaultSeedData.defaultCategories()
+
+        // 1. Apple Card CSV (USD, skips Payment, handles Purchase & Credit)
+        let appleCardCsv = """
+        Transaction Date,Clearing Date,Description,Merchant,Category,Type,Amount (USD),Purchased By
+        12/15/2026,12/16/2026,STARBUCKS STORE 123,Starbucks,Food & Drink,Purchase,6.50,Alice
+        12/16/2026,12/16/2026,ACH DEPOSIT INTERNET TRANSFER,Apple Card Payment,Payment,Payment,-500.00,Alice
+        12/18/2026,12/19/2026,APPLE STORE REFUND,Apple Store,Other,Credit,-12.00,Alice
+        """
+        let appleRes = BillImportParser.parseCsv(rawText: appleCardCsv, categories: categories, existingTransactions: [], timeZone: tz)
+        #expect(appleRes.source == .appleCard)
+        #expect(appleRes.items.count == 2)
+        #expect(appleRes.skippedCount == 1)
+        #expect(appleRes.items[0].type == TransactionType.expense)
+        #expect(appleRes.items[0].amountCents == 650)
+        #expect(appleRes.items[0].currencyCode == "USD")
+        #expect(appleRes.items[1].type == TransactionType.income)
+        #expect(appleRes.items[1].amountCents == 1_200)
+
+        // 2. Bank CSV (split Debit / Credit columns + compact YYYYMMDD dates)
+        let bankCsv = """
+        招商银行交易流水明细
+        交易日期,货币,交易摘要,对方户名,支出金额,收入金额,余额
+        20261210,人民币,消费,山姆会员商店,328.50,,10500.00
+        20261211,人民币,代发工资,某科技有限公司,,18000.00,28500.00
+        """
+        let bankRes = BillImportParser.parseCsv(rawText: bankCsv, categories: categories, existingTransactions: [], timeZone: tz)
+        #expect(bankRes.source == .bankCsv)
+        #expect(bankRes.items.count == 2)
+        #expect(bankRes.items[0].type == TransactionType.expense)
+        #expect(bankRes.items[0].amountCents == 32_850)
+        #expect(bankRes.items[0].currencyCode == "CNY")
+        #expect(bankRes.items[1].type == TransactionType.income)
+        #expect(bankRes.items[1].amountCents == 1_800_000)
+
+        // 3. Bank PDF extracted text (transaction amount vs trailing running balance)
+        let pdfText = """
+        中国工商银行历史明细清单
+        起止日期：2026-12-01 至 2026-12-20
+        2026-12-03 银联消费 美团外卖 -45.80 12345.20
+        2026-12-05 代发薪资 工资入账 +15,000.00 27,345.20
+        本期合计 支出 45.80 收入 15000.00
+        """
+        let pdfRes = BillImportParser.parseBankPdfText(rawText: pdfText, categories: categories, existingTransactions: [], timeZone: tz)
+        #expect(pdfRes.source == .bankPdf)
+        #expect(pdfRes.items.count == 2)
+        #expect(pdfRes.items[0].type == TransactionType.expense)
+        #expect(pdfRes.items[0].amountCents == 4_580)
+        #expect(pdfRes.items[1].type == TransactionType.income)
+        #expect(pdfRes.items[1].amountCents == 1_500_000)
+
+        // 4. Custom CSV inspect + template parsing
+        let customCsv = """
+        # Exported from Travel App
+        When,Place,Cost,Curr,Memo
+        2026-12-18,Ichiran Ramen,-1800.00,JPY,Dinner
+        2026-12-19,Tax Refund,350.00,JPY,Airport
+        """
+        let preview = BillImportParser.inspectCsvTable(rawText: customCsv)
+        #expect(preview.headerRowIndex == 1)
+        #expect(preview.headers.count == 5)
+        #expect(preview.totalDataRows == 2)
+
+        let template = CustomCsvMappingTemplate(
+            id: "travel-jpy",
+            name: "日本旅行模板",
+            headerRowIndex: preview.headerRowIndex,
+            dateColumnIndex: 0,
+            amountColumnIndex: 2,
+            counterpartyColumnIndex: 1,
+            descriptionColumnIndex: 4,
+            currencyColumnIndex: 3,
+            defaultCurrencyCode: "JPY",
+            positiveAmountIsExpense: false
+        )
+        let customRes = BillImportParser.parseWithCustomTemplate(
+            rawText: customCsv,
+            template: template,
+            categories: categories,
+            existingTransactions: [],
+            timeZone: tz
+        )
+        #expect(customRes.source == .customCsv)
+        #expect(customRes.items.count == 2)
+        #expect(customRes.items[0].type == TransactionType.expense)
+        #expect(customRes.items[0].amountCents == 180_000)
+        #expect(customRes.items[0].currencyCode == "JPY")
+        #expect(customRes.items[1].type == TransactionType.income)
+        #expect(customRes.items[1].amountCents == 35_000)
+
+        // Verify SaifuDataStore.importBillItems preserves item.currencyCode
+        let store = SaifuDataStore(storageURL: nil)
+        let imported = try store.importBillItems(appleRes.items, accountId: 1)
+        #expect(imported == 2)
+        #expect(store.snapshot.transactions.allSatisfy { $0.currencyCode == "USD" })
+    }
 }

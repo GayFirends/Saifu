@@ -1,16 +1,23 @@
 package com.saifu.domain.usecase
 
 import com.saifu.domain.model.Account
+import com.saifu.domain.model.AnnualHeatmapData
 import com.saifu.domain.model.Budget
 import com.saifu.domain.model.BudgetAlertLevel
 import com.saifu.domain.model.BudgetProgress
+import com.saifu.domain.model.CashFlowSankeyData
 import com.saifu.domain.model.Category
 import com.saifu.domain.model.CategoryStat
+import com.saifu.domain.model.CurrencyRate
 import com.saifu.domain.model.DailySummary
 import com.saifu.domain.model.DayTransactionGroup
+import com.saifu.domain.model.HeatmapDayCell
 import com.saifu.domain.model.LedgerSummary
+import com.saifu.domain.model.NetWorthPoint
 import com.saifu.domain.model.ReimbursementStatus
 import com.saifu.domain.model.ReimbursementSummary
+import com.saifu.domain.model.SankeyLink
+import com.saifu.domain.model.SankeyNode
 import com.saifu.domain.model.SearchFilter
 import com.saifu.domain.model.StatisticsReport
 import com.saifu.domain.model.Tag
@@ -18,10 +25,13 @@ import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.TransactionDetail
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.model.TrendBucket
+import com.saifu.domain.util.CurrencyConverter
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 object LedgerAnalytics {
@@ -65,15 +75,36 @@ object LedgerAnalytics {
         }
     }
 
-    fun summarize(transactions: List<Transaction>): LedgerSummary {
+    private fun convertTxCents(
+        tx: Transaction,
+        baseCurrencyCode: String,
+        rates: Map<String, CurrencyRate>
+    ): Long {
+        if (rates.isEmpty() && tx.currencyCode.equals(baseCurrencyCode, ignoreCase = true)) {
+            return tx.amountCents
+        }
+        return CurrencyConverter.convertCents(
+            amountCents = tx.amountCents,
+            fromCurrency = tx.currencyCode,
+            toCurrency = baseCurrencyCode,
+            rates = rates
+        )
+    }
+
+    fun summarize(
+        transactions: List<Transaction>,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): LedgerSummary {
         var rawExpense = 0L
         var refundOffset = 0L
         var income = 0L
         for (tx in transactions) {
+            val cents = convertTxCents(tx, baseCurrencyCode, rates)
             when (tx.type) {
-                TransactionType.EXPENSE -> rawExpense += tx.amountCents
-                TransactionType.REFUND -> refundOffset += tx.amountCents
-                TransactionType.INCOME -> income += tx.amountCents
+                TransactionType.EXPENSE -> rawExpense += cents
+                TransactionType.REFUND -> refundOffset += cents
+                TransactionType.INCOME -> income += cents
                 TransactionType.TRANSFER -> Unit
             }
         }
@@ -230,7 +261,9 @@ object LedgerAnalytics {
         yearMonth: YearMonth,
         targetType: TransactionType,
         zoneId: ZoneId = ZoneId.systemDefault(),
-        groupByParentCategory: Boolean = true
+        groupByParentCategory: Boolean = true,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
     ): StatisticsReport {
         require(targetType == TransactionType.EXPENSE || targetType == TransactionType.INCOME)
         val inMonth = transactions.filter { tx ->
@@ -244,19 +277,20 @@ object LedgerAnalytics {
             emptyList()
         }
 
-        val categoryStats = buildCategoryStats(primary, refunds, categories, groupByParentCategory)
-        val total = (primary.sumOf { it.amountCents } - refunds.sumOf { it.amountCents }).coerceAtLeast(0L)
+        val categoryStats = buildCategoryStats(primary, refunds, categories, groupByParentCategory, baseCurrencyCode, rates)
+        val total = (primary.sumOf { convertTxCents(it, baseCurrencyCode, rates) } -
+            refunds.sumOf { convertTxCents(it, baseCurrencyCode, rates) }).coerceAtLeast(0L)
         val daysInMonth = yearMonth.lengthOfMonth()
         val average = if (daysInMonth > 0) total / daysInMonth else 0L
 
         val byDay = LongArray(daysInMonth + 1)
         for (tx in primary) {
             val day = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).dayOfMonth
-            byDay[day] += tx.amountCents
+            byDay[day] += convertTxCents(tx, baseCurrencyCode, rates)
         }
         for (ref in refunds) {
             val day = Instant.ofEpochMilli(ref.occurredAtEpochMs).atZone(zoneId).dayOfMonth
-            byDay[day] -= ref.amountCents
+            byDay[day] -= convertTxCents(ref, baseCurrencyCode, rates)
         }
         val buckets = (1..daysInMonth).map { day ->
             TrendBucket(
@@ -274,13 +308,72 @@ object LedgerAnalytics {
         )
     }
 
+    fun buildQuarterlyStatistics(
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        year: Int,
+        quarter: Int, // 1..4
+        targetType: TransactionType,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        groupByParentCategory: Boolean = true,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): StatisticsReport {
+        require(targetType == TransactionType.EXPENSE || targetType == TransactionType.INCOME)
+        val safeQuarter = quarter.coerceIn(1, 4)
+        val startMonth = (safeQuarter - 1) * 3 + 1
+        val endMonth = startMonth + 2
+
+        val inQuarter = transactions.filter { tx ->
+            val date = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).toLocalDate()
+            date.year == year && date.monthValue in startMonth..endMonth
+        }
+        val primary = inQuarter.filter { it.type == targetType }
+        val refunds = if (targetType == TransactionType.EXPENSE) {
+            inQuarter.filter { it.type == TransactionType.REFUND }
+        } else {
+            emptyList()
+        }
+
+        val categoryStats = buildCategoryStats(primary, refunds, categories, groupByParentCategory, baseCurrencyCode, rates)
+        val total = (primary.sumOf { convertTxCents(it, baseCurrencyCode, rates) } -
+            refunds.sumOf { convertTxCents(it, baseCurrencyCode, rates) }).coerceAtLeast(0L)
+        val average = total / 3L
+
+        val byMonth = LongArray(13)
+        for (tx in primary) {
+            val month = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).monthValue
+            byMonth[month] += convertTxCents(tx, baseCurrencyCode, rates)
+        }
+        for (ref in refunds) {
+            val month = Instant.ofEpochMilli(ref.occurredAtEpochMs).atZone(zoneId).monthValue
+            byMonth[month] -= convertTxCents(ref, baseCurrencyCode, rates)
+        }
+        val buckets = (startMonth..endMonth).map { m ->
+            TrendBucket(
+                key = "$year-${m.toString().padStart(2, '0')}",
+                label = "${m}月",
+                amountCents = byMonth[m].coerceAtLeast(0L)
+            )
+        }
+        return StatisticsReport(
+            totalAmountCents = total,
+            transactionCount = primary.size,
+            averageCents = average,
+            categoryStats = categoryStats,
+            trendBuckets = buckets
+        )
+    }
+
     fun buildYearlyStatistics(
         transactions: List<Transaction>,
         categories: List<Category>,
         year: Int,
         targetType: TransactionType,
         zoneId: ZoneId = ZoneId.systemDefault(),
-        groupByParentCategory: Boolean = true
+        groupByParentCategory: Boolean = true,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
     ): StatisticsReport {
         require(targetType == TransactionType.EXPENSE || targetType == TransactionType.INCOME)
         val inYear = transactions.filter { tx ->
@@ -294,18 +387,19 @@ object LedgerAnalytics {
             emptyList()
         }
 
-        val categoryStats = buildCategoryStats(primary, refunds, categories, groupByParentCategory)
-        val total = (primary.sumOf { it.amountCents } - refunds.sumOf { it.amountCents }).coerceAtLeast(0L)
+        val categoryStats = buildCategoryStats(primary, refunds, categories, groupByParentCategory, baseCurrencyCode, rates)
+        val total = (primary.sumOf { convertTxCents(it, baseCurrencyCode, rates) } -
+            refunds.sumOf { convertTxCents(it, baseCurrencyCode, rates) }).coerceAtLeast(0L)
         val average = total / 12L
 
         val byMonth = LongArray(13)
         for (tx in primary) {
             val month = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).monthValue
-            byMonth[month] += tx.amountCents
+            byMonth[month] += convertTxCents(tx, baseCurrencyCode, rates)
         }
         for (ref in refunds) {
             val month = Instant.ofEpochMilli(ref.occurredAtEpochMs).atZone(zoneId).monthValue
-            byMonth[month] -= ref.amountCents
+            byMonth[month] -= convertTxCents(ref, baseCurrencyCode, rates)
         }
         val buckets = (1..12).map { m ->
             TrendBucket(
@@ -320,6 +414,402 @@ object LedgerAnalytics {
             averageCents = average,
             categoryStats = categoryStats,
             trendBuckets = buckets
+        )
+    }
+
+    fun buildRangeStatistics(
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        startDate: LocalDate,
+        endDateInclusive: LocalDate,
+        targetType: TransactionType,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        groupByParentCategory: Boolean = true,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): StatisticsReport {
+        require(targetType == TransactionType.EXPENSE || targetType == TransactionType.INCOME)
+        val safeStart = if (startDate.isAfter(endDateInclusive)) endDateInclusive else startDate
+        val safeEnd = if (startDate.isAfter(endDateInclusive)) startDate else endDateInclusive
+
+        val inRange = transactions.filter { tx ->
+            val date = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).toLocalDate()
+            !date.isBefore(safeStart) && !date.isAfter(safeEnd)
+        }
+        val primary = inRange.filter { it.type == targetType }
+        val refunds = if (targetType == TransactionType.EXPENSE) {
+            inRange.filter { it.type == TransactionType.REFUND }
+        } else {
+            emptyList()
+        }
+
+        val categoryStats = buildCategoryStats(primary, refunds, categories, groupByParentCategory, baseCurrencyCode, rates)
+        val total = (primary.sumOf { convertTxCents(it, baseCurrencyCode, rates) } -
+            refunds.sumOf { convertTxCents(it, baseCurrencyCode, rates) }).coerceAtLeast(0L)
+
+        val totalDays = (ChronoUnit.DAYS.between(safeStart, safeEnd) + 1L).coerceAtLeast(1L)
+        val average = total / totalDays
+
+        val buckets: List<TrendBucket> = when {
+            totalDays <= 45L -> {
+                val dailyMap = mutableMapOf<LocalDate, Long>()
+                for (tx in primary) {
+                    val d = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).toLocalDate()
+                    dailyMap[d] = (dailyMap[d] ?: 0L) + convertTxCents(tx, baseCurrencyCode, rates)
+                }
+                for (ref in refunds) {
+                    val d = Instant.ofEpochMilli(ref.occurredAtEpochMs).atZone(zoneId).toLocalDate()
+                    dailyMap[d] = (dailyMap[d] ?: 0L) - convertTxCents(ref, baseCurrencyCode, rates)
+                }
+                (0 until totalDays.toInt()).map { offset ->
+                    val d = safeStart.plusDays(offset.toLong())
+                    TrendBucket(
+                        key = d.toString(),
+                        label = "${d.monthValue}/${d.dayOfMonth}",
+                        amountCents = (dailyMap[d] ?: 0L).coerceAtLeast(0L)
+                    )
+                }
+            }
+            totalDays <= 180L -> {
+                val weeksCount = ((totalDays + 6L) / 7L).toInt()
+                val weekTotals = LongArray(weeksCount)
+                for (tx in primary) {
+                    val d = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).toLocalDate()
+                    val idx = (ChronoUnit.DAYS.between(safeStart, d) / 7L).toInt().coerceIn(0, weeksCount - 1)
+                    weekTotals[idx] += convertTxCents(tx, baseCurrencyCode, rates)
+                }
+                for (ref in refunds) {
+                    val d = Instant.ofEpochMilli(ref.occurredAtEpochMs).atZone(zoneId).toLocalDate()
+                    val idx = (ChronoUnit.DAYS.between(safeStart, d) / 7L).toInt().coerceIn(0, weeksCount - 1)
+                    weekTotals[idx] -= convertTxCents(ref, baseCurrencyCode, rates)
+                }
+                (0 until weeksCount).map { w ->
+                    val weekStart = safeStart.plusDays(w * 7L)
+                    TrendBucket(
+                        key = weekStart.toString(),
+                        label = "${weekStart.monthValue}/${weekStart.dayOfMonth}",
+                        amountCents = weekTotals[w].coerceAtLeast(0L)
+                    )
+                }
+            }
+            else -> {
+                val months = mutableListOf<YearMonth>()
+                var cursor = YearMonth.from(safeStart)
+                val endYm = YearMonth.from(safeEnd)
+                while (!cursor.isAfter(endYm)) {
+                    months.add(cursor)
+                    cursor = cursor.plusMonths(1)
+                }
+                val monthMap = mutableMapOf<YearMonth, Long>()
+                for (tx in primary) {
+                    val ym = YearMonth.from(Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).toLocalDate())
+                    monthMap[ym] = (monthMap[ym] ?: 0L) + convertTxCents(tx, baseCurrencyCode, rates)
+                }
+                for (ref in refunds) {
+                    val ym = YearMonth.from(Instant.ofEpochMilli(ref.occurredAtEpochMs).atZone(zoneId).toLocalDate())
+                    monthMap[ym] = (monthMap[ym] ?: 0L) - convertTxCents(ref, baseCurrencyCode, rates)
+                }
+                months.map { ym ->
+                    TrendBucket(
+                        key = ym.toString(),
+                        label = if (months.size > 12) "${ym.year % 100}/${ym.monthValue}" else "${ym.monthValue}月",
+                        amountCents = (monthMap[ym] ?: 0L).coerceAtLeast(0L)
+                    )
+                }
+            }
+        }
+
+        return StatisticsReport(
+            totalAmountCents = total,
+            transactionCount = primary.size,
+            averageCents = average,
+            categoryStats = categoryStats,
+            trendBuckets = buckets
+        )
+    }
+
+    fun buildAnnualHeatmap(
+        year: Int,
+        transactions: List<Transaction>,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): AnnualHeatmapData {
+        val rawExpByDay = mutableMapOf<LocalDate, Long>()
+        val refByDay = mutableMapOf<LocalDate, Long>()
+        val incByDay = mutableMapOf<LocalDate, Long>()
+        val countByDay = mutableMapOf<LocalDate, Int>()
+
+        for (tx in transactions) {
+            val d = Instant.ofEpochMilli(tx.occurredAtEpochMs).atZone(zoneId).toLocalDate()
+            if (d.year != year) continue
+            val cents = convertTxCents(tx, baseCurrencyCode, rates)
+            countByDay[d] = (countByDay[d] ?: 0) + 1
+            when (tx.type) {
+                TransactionType.EXPENSE -> rawExpByDay[d] = (rawExpByDay[d] ?: 0L) + cents
+                TransactionType.REFUND -> refByDay[d] = (refByDay[d] ?: 0L) + cents
+                TransactionType.INCOME -> incByDay[d] = (incByDay[d] ?: 0L) + cents
+                TransactionType.TRANSFER -> Unit
+            }
+        }
+
+        val start = LocalDate.of(year, 1, 1)
+        val end = LocalDate.of(year, 12, 31)
+        val days = mutableListOf<LocalDate>()
+        var cursor = start
+        while (!cursor.isAfter(end)) {
+            days.add(cursor)
+            cursor = cursor.plusDays(1)
+        }
+
+        val netExpenseByDay = days.associateWith { d ->
+            ((rawExpByDay[d] ?: 0L) - (refByDay[d] ?: 0L)).coerceAtLeast(0L)
+        }
+        val incomeByDay = days.associateWith { d -> incByDay[d] ?: 0L }
+
+        val positiveExpenses = netExpenseByDay.values.filter { it > 0L }.sorted()
+        val positiveIncomes = incomeByDay.values.filter { it > 0L }.sorted()
+
+        fun quantileLevel(value: Long, sortedPositives: List<Long>): Int {
+            if (value <= 0L || sortedPositives.isEmpty()) return 0
+            if (sortedPositives.size < 4) {
+                val maxVal = sortedPositives.last().toDouble()
+                val ratio = value.toDouble() / maxVal
+                return when {
+                    ratio <= 0.25 -> 1
+                    ratio <= 0.50 -> 2
+                    ratio <= 0.75 -> 3
+                    else -> 4
+                }
+            }
+            val q1 = sortedPositives[(sortedPositives.size * 0.25).toInt().coerceIn(0, sortedPositives.lastIndex)]
+            val q2 = sortedPositives[(sortedPositives.size * 0.50).toInt().coerceIn(0, sortedPositives.lastIndex)]
+            val q3 = sortedPositives[(sortedPositives.size * 0.75).toInt().coerceIn(0, sortedPositives.lastIndex)]
+            return when {
+                value <= q1 -> 1
+                value <= q2 -> 2
+                value <= q3 -> 3
+                else -> 4
+            }
+        }
+
+        var totalExpense = 0L
+        var totalIncome = 0L
+        var maxExpense = 0L
+        var maxIncome = 0L
+        var activeDays = 0
+
+        val cells = days.map { d ->
+            val exp = netExpenseByDay[d] ?: 0L
+            val inc = incomeByDay[d] ?: 0L
+            val cnt = countByDay[d] ?: 0
+            totalExpense += exp
+            totalIncome += inc
+            if (exp > maxExpense) maxExpense = exp
+            if (inc > maxIncome) maxIncome = inc
+            if (cnt > 0) activeDays++
+            HeatmapDayCell(
+                dateIso = d.toString(),
+                month = d.monthValue,
+                dayOfMonth = d.dayOfMonth,
+                dayOfWeek = d.dayOfWeek.value, // 1=Mon..7=Sun
+                expenseCents = exp,
+                incomeCents = inc,
+                expenseLevel = quantileLevel(exp, positiveExpenses),
+                incomeLevel = quantileLevel(inc, positiveIncomes),
+                count = cnt
+            )
+        }
+
+        return AnnualHeatmapData(
+            year = year,
+            cells = cells,
+            maxDailyExpenseCents = maxExpense,
+            maxDailyIncomeCents = maxIncome,
+            totalExpenseCents = totalExpense,
+            totalIncomeCents = totalIncome,
+            activeDaysCount = activeDays
+        )
+    }
+
+    /**
+     * Reconstructs month-end Net Worth / Assets / Liabilities across [monthsCount] months ending at [endYearMonth],
+     * rolling back live balances using [BalanceDeltaCalculator.deltasForDelete] for exact historical accuracy.
+     */
+    fun buildNetWorthTrend(
+        accounts: List<Account>,
+        allTransactions: List<Transaction>,
+        endYearMonth: YearMonth,
+        monthsCount: Int = 12,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): List<NetWorthPoint> {
+        val count = monthsCount.coerceIn(1, 36)
+        val includedAccounts = accounts.filter { !it.isArchived && it.includeInNetWorth }
+        val accountMeta = includedAccounts.associateBy { it.id }
+
+        // Start from current live balance per included account
+        val runningBalances = includedAccounts.associate { it.id to it.balanceCents }.toMutableMap()
+
+        // Sort transactions newest -> oldest so we can roll back monotonically
+        val sortedTxs = allTransactions.sortedByDescending { it.occurredAtEpochMs }
+        var txCursor = 0
+
+        val pointsNewestFirst = mutableListOf<NetWorthPoint>()
+        for (i in 0 until count) {
+            val ym = endYearMonth.minusMonths(i.toLong())
+            val cutoffExclusiveMs = ym.plusMonths(1).atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+
+            // Roll back all transactions occurring at or after cutoffExclusiveMs
+            while (txCursor < sortedTxs.size && sortedTxs[txCursor].occurredAtEpochMs >= cutoffExclusiveMs) {
+                val tx = sortedTxs[txCursor]
+                for ((accId, reverseDelta) in BalanceDeltaCalculator.deltasForDelete(tx)) {
+                    if (runningBalances.containsKey(accId)) {
+                        runningBalances[accId] = (runningBalances[accId] ?: 0L) + reverseDelta
+                    }
+                }
+                txCursor++
+            }
+
+            var assets = 0L
+            var liabilities = 0L
+            for ((accId, balCents) in runningBalances) {
+                val currency = accountMeta[accId]?.currencyCode ?: CurrencyConverter.DEFAULT_CURRENCY
+                val converted = CurrencyConverter.convertCents(
+                    amountCents = balCents,
+                    fromCurrency = currency,
+                    toCurrency = baseCurrencyCode,
+                    rates = rates
+                )
+                if (converted >= 0L) {
+                    assets += converted
+                } else {
+                    liabilities += -converted
+                }
+            }
+
+            pointsNewestFirst.add(
+                NetWorthPoint(
+                    key = ym.toString(),
+                    label = if (count > 12) "${ym.year % 100}/${ym.monthValue}" else "${ym.monthValue}月",
+                    assetsCents = assets,
+                    liabilitiesCents = liabilities,
+                    netWorthCents = assets - liabilities
+                )
+            )
+        }
+
+        return pointsNewestFirst.reversed()
+    }
+
+    /**
+     * Builds a 3-column Cash Flow Sankey diagram:
+     * Column 0 (Income categories + optional Deficit) -> Column 1 (Central Pool) -> Column 2 (Top Expense categories + optional Surplus).
+     */
+    fun buildCashFlowSankey(
+        transactions: List<Transaction>,
+        categories: List<Category>,
+        maxCategories: Int = 6,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): CashFlowSankeyData {
+        val categoryMap = categories.associateBy { it.id }
+
+        val incomeByCat = mutableMapOf<Long?, Long>()
+        val expenseByCat = mutableMapOf<Long?, Long>()
+
+        for (tx in transactions) {
+            val cents = convertTxCents(tx, baseCurrencyCode, rates)
+            val topCatId = resolveBucketCategoryId(tx.categoryId, categoryMap, groupByParentCategory = true)
+            when (tx.type) {
+                TransactionType.INCOME -> {
+                    incomeByCat[topCatId] = (incomeByCat[topCatId] ?: 0L) + cents
+                }
+                TransactionType.EXPENSE -> {
+                    expenseByCat[topCatId] = (expenseByCat[topCatId] ?: 0L) + cents
+                }
+                TransactionType.REFUND -> {
+                    expenseByCat[topCatId] = (expenseByCat[topCatId] ?: 0L) - cents
+                }
+                TransactionType.TRANSFER -> Unit
+            }
+        }
+
+        val cleanIncomes = incomeByCat.entries
+            .map { it.key to it.value.coerceAtLeast(0L) }
+            .filter { it.second > 0L }
+            .sortedByDescending { it.second }
+
+        val cleanExpenses = expenseByCat.entries
+            .map { it.key to it.value.coerceAtLeast(0L) }
+            .filter { it.second > 0L }
+            .sortedByDescending { it.second }
+
+        val totalIncome = cleanIncomes.sumOf { it.second }
+        val totalExpense = cleanExpenses.sumOf { it.second }
+        val netSurplus = totalIncome - totalExpense
+
+        if (totalIncome == 0L && totalExpense == 0L) {
+            return CashFlowSankeyData(0L, 0L, 0L, emptyList(), emptyList())
+        }
+
+        val nodes = mutableListOf<SankeyNode>()
+        val links = mutableListOf<SankeyLink>()
+        val poolId = "pool"
+        val poolAmount = max(totalIncome, totalExpense)
+
+        val limit = maxCategories.coerceIn(2, 10)
+
+        // Left column: Income sources
+        val topIncomes = cleanIncomes.take(limit)
+        val restIncome = cleanIncomes.drop(limit).sumOf { it.second }
+        for ((catId, amt) in topIncomes) {
+            val cat = catId?.let { categoryMap[it] }
+            val nodeId = "in_${catId ?: 0L}"
+            val color = cat?.colorHex ?: "#10B981"
+            nodes.add(SankeyNode(id = nodeId, label = cat?.name ?: "其他收入", column = 0, amountCents = amt, colorHex = color))
+            links.add(SankeyLink(fromId = nodeId, toId = poolId, amountCents = amt, colorHex = color))
+        }
+        if (restIncome > 0L) {
+            nodes.add(SankeyNode(id = "in_other", label = "其余收入", column = 0, amountCents = restIncome, colorHex = "#0EA5E9"))
+            links.add(SankeyLink(fromId = "in_other", toId = poolId, amountCents = restIncome, colorHex = "#0EA5E9"))
+        }
+        if (totalExpense > totalIncome) {
+            val deficit = totalExpense - totalIncome
+            nodes.add(SankeyNode(id = "in_deficit", label = "动用存量", column = 0, amountCents = deficit, colorHex = "#F59E0B"))
+            links.add(SankeyLink(fromId = "in_deficit", toId = poolId, amountCents = deficit, colorHex = "#F59E0B"))
+        }
+
+        // Middle column: Central Pool
+        nodes.add(SankeyNode(id = poolId, label = "总资金池", column = 1, amountCents = poolAmount, colorHex = "#0F766E"))
+
+        // Right column: Expense sinks + Surplus
+        val topExpenses = cleanExpenses.take(limit)
+        val restExpense = cleanExpenses.drop(limit).sumOf { it.second }
+        for ((catId, amt) in topExpenses) {
+            val cat = catId?.let { categoryMap[it] }
+            val nodeId = "out_${catId ?: 0L}"
+            val color = cat?.colorHex ?: "#F97316"
+            nodes.add(SankeyNode(id = nodeId, label = cat?.name ?: "其他支出", column = 2, amountCents = amt, colorHex = color))
+            links.add(SankeyLink(fromId = poolId, toId = nodeId, amountCents = amt, colorHex = color))
+        }
+        if (restExpense > 0L) {
+            nodes.add(SankeyNode(id = "out_other", label = "其余支出", column = 2, amountCents = restExpense, colorHex = "#64748B"))
+            links.add(SankeyLink(fromId = poolId, toId = "out_other", amountCents = restExpense, colorHex = "#64748B"))
+        }
+        if (totalIncome > totalExpense) {
+            val surplus = totalIncome - totalExpense
+            nodes.add(SankeyNode(id = "out_surplus", label = "本期结余", column = 2, amountCents = surplus, colorHex = "#10B981"))
+            links.add(SankeyLink(fromId = poolId, toId = "out_surplus", amountCents = surplus, colorHex = "#10B981"))
+        }
+
+        return CashFlowSankeyData(
+            totalIncomeCents = totalIncome,
+            totalExpenseCents = totalExpense,
+            netSurplusCents = netSurplus,
+            nodes = nodes,
+            links = links
         )
     }
 
@@ -440,7 +930,9 @@ object LedgerAnalytics {
         primary: List<Transaction>,
         refunds: List<Transaction>,
         categories: List<Category>,
-        groupByParentCategory: Boolean
+        groupByParentCategory: Boolean,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
     ): List<CategoryStat> {
         if (primary.isEmpty()) return emptyList()
         val categoryMap = categories.associateBy { it.id }
@@ -450,12 +942,12 @@ object LedgerAnalytics {
 
         for (tx in primary) {
             val key = resolveBucketCategoryId(tx.categoryId, categoryMap, groupByParentCategory)
-            amountByKey[key] = (amountByKey[key] ?: 0L) + tx.amountCents
+            amountByKey[key] = (amountByKey[key] ?: 0L) + convertTxCents(tx, baseCurrencyCode, rates)
             countByKey[key] = (countByKey[key] ?: 0) + 1
         }
         for (ref in refunds) {
             val key = resolveBucketCategoryId(ref.categoryId, categoryMap, groupByParentCategory)
-            amountByKey[key] = (amountByKey[key] ?: 0L) - ref.amountCents
+            amountByKey[key] = (amountByKey[key] ?: 0L) - convertTxCents(ref, baseCurrencyCode, rates)
         }
 
         val positiveEntries = amountByKey.entries
