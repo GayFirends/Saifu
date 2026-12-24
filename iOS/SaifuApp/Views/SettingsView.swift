@@ -11,6 +11,8 @@ struct SettingsView: View {
     @State private var showingExporter = false
     @State private var showingImporter = false
     @State private var showingEncryptedExportSheet = false
+    @State private var pendingExportAfterSheetDismiss = false
+    @State private var showingDemoDataConfirm = false
     @State private var pendingEncryptedImportRaw: String?
     @State private var alertMessage: String?
 
@@ -256,8 +258,7 @@ struct SettingsView: View {
 
                 Section("体验数据") {
                     Button {
-                        appState.loadDemoData()
-                        alertMessage = "已加载演示账单数据（含周期记账、分期、二级分类与待报销样本）"
+                        showingDemoDataConfirm = true
                     } label: {
                         Label("加载演示账单数据", systemImage: "sparkles")
                     }
@@ -306,7 +307,12 @@ struct SettingsView: View {
                     alertMessage = "选择文件失败：\(error.localizedDescription)"
                 }
             }
-            .sheet(isPresented: $showingEncryptedExportSheet) {
+            .sheet(isPresented: $showingEncryptedExportSheet, onDismiss: {
+                if pendingExportAfterSheetDismiss {
+                    pendingExportAfterSheetDismiss = false
+                    showingExporter = true
+                }
+            }) {
                 EncryptedBackupPassphraseSheet(
                     mode: .export,
                     initialPassphrase: appState.webDavConfig.isE2eeReady ? appState.webDavConfig.e2eePassphrase : ""
@@ -316,11 +322,20 @@ struct SettingsView: View {
                         exportDocument = SaifuTextDocument(text: encryptedJson)
                         exportContentType = .json
                         exportFilename = "saifu-backup-e2ee-\(dateStamp()).json"
-                        showingExporter = true
+                        pendingExportAfterSheetDismiss = true
                     } catch {
                         alertMessage = error.localizedDescription
                     }
                 }
+            }
+            .confirmationDialog("确认加载演示账单数据？", isPresented: $showingDemoDataConfirm, titleVisibility: .visible) {
+                Button("替换当前本地数据并加载演示数据", role: .destructive) {
+                    appState.loadDemoData()
+                    alertMessage = "已加载演示账单数据（含周期记账、分期、二级分类与待报销样本）"
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("此操作将清空并替换当前设备上的所有本地账本、账户与账单记录。若您已有真实记账数据，请先导出 JSON 备份。")
             }
             .sheet(isPresented: Binding(
                 get: { pendingEncryptedImportRaw != nil },

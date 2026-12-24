@@ -123,6 +123,9 @@ struct QuickPhraseBookkeepingIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
         let store = SaifuIntentStoreHelper.loadStore()
+        if let loadErr = store.loadError {
+            return .result(value: loadErr, dialog: IntentDialog(stringLiteral: loadErr))
+        }
         let ledger = SaifuIntentStoreHelper.resolveActiveLedger(in: store)
         let activeCategories = store.snapshot.categories.filter { !$0.isArchived }
         let activeAccounts = store.snapshot.accounts.filter { !$0.isArchived }
@@ -192,20 +195,39 @@ struct QuickPhraseBookkeepingIntent: AppIntent {
             return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
         }
 
+        let effectiveType: TransactionType = (parsed.type == .refund) ? .income : parsed.type
         let toAccountId: Int64?
-        if parsed.type == .transfer {
-            toAccountId = activeAccounts.first(where: { $0.id == parsed.suggestedToAccountId && $0.id != account.id })?.id
-                ?? activeAccounts.first(where: { $0.id != account.id })?.id
+        if effectiveType == .transfer {
+            guard let destId = activeAccounts.first(where: { $0.id == parsed.suggestedToAccountId && $0.id != account.id })?.id
+                ?? activeAccounts.first(where: { $0.id != account.id })?.id else {
+                let msg = "转账需要至少两个不同账户，请先在财簿中添加账户。"
+                return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
+            }
+            toAccountId = destId
         } else {
             toAccountId = nil
         }
 
+        let resolvedCategoryId: Int64?
+        if effectiveType == .transfer {
+            resolvedCategoryId = nil
+        } else {
+            let targetCatType: CategoryType = (effectiveType == .income) ? .income : .expense
+            if let suggestedId = parsed.suggestedCategoryId,
+               activeCategories.contains(where: { $0.id == suggestedId && $0.type == targetCatType }) {
+                resolvedCategoryId = suggestedId
+            } else {
+                resolvedCategoryId = activeCategories.first(where: { $0.type == targetCatType && $0.parentId == nil })?.id
+                    ?? activeCategories.first(where: { $0.type == targetCatType })?.id
+            }
+        }
+
         let tx = Transaction(
             ledgerId: ledger.id,
-            type: parsed.type,
+            type: effectiveType,
             amountCents: parsed.amountCents,
             currencyCode: effectiveCurrency,
-            categoryId: parsed.type == .transfer ? nil : parsed.suggestedCategoryId,
+            categoryId: resolvedCategoryId,
             accountId: account.id,
             toAccountId: toAccountId,
             occurredAtEpochMs: occurredMs,
@@ -219,7 +241,7 @@ struct QuickPhraseBookkeepingIntent: AppIntent {
         SaifuIntentStoreHelper.publishUpdates(store: store, ledger: ledger)
 
         let typeLabel: String
-        switch parsed.type {
+        switch effectiveType {
         case .income: typeLabel = "收入"
         case .transfer: typeLabel = "转账"
         case .refund: typeLabel = "退款"
@@ -264,6 +286,10 @@ struct AddQuickTransactionIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
+        guard amount.isFinite, amount > 0, amount <= 99_999_999_999.0 else {
+            let msg = "请输入有效的正数金额。"
+            return .result(value: msg, dialog: IntentDialog(stringLiteral: msg))
+        }
         let amountCents = Int64((amount * 100.0).rounded())
         guard amountCents > 0 else {
             let msg = "金额必须大于 0。"
@@ -271,6 +297,9 @@ struct AddQuickTransactionIntent: AppIntent {
         }
 
         let store = SaifuIntentStoreHelper.loadStore()
+        if let loadErr = store.loadError {
+            return .result(value: loadErr, dialog: IntentDialog(stringLiteral: loadErr))
+        }
         let ledger = SaifuIntentStoreHelper.resolveActiveLedger(in: store)
         let activeCategories = store.snapshot.categories.filter { !$0.isArchived }
         let activeAccounts = store.snapshot.accounts.filter { !$0.isArchived }
@@ -345,6 +374,9 @@ struct QueryMonthlySummaryIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
         let store = SaifuIntentStoreHelper.loadStore()
+        if let loadErr = store.loadError {
+            return .result(value: loadErr, dialog: IntentDialog(stringLiteral: loadErr))
+        }
         let ledger = SaifuIntentStoreHelper.resolveActiveLedger(in: store)
         let ratesMap = Dictionary(
             uniqueKeysWithValues: store.snapshot.currencyRates.map { ($0.currencyCode.uppercased(), $0) }

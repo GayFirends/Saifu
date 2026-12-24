@@ -2,6 +2,9 @@ import Foundation
 import SwiftUI
 import Observation
 import SaifuCore
+#if os(iOS)
+import UIKit
+#endif
 
 enum SaifuSection: String, CaseIterable, Identifiable, Hashable {
     case ledger = "明细"
@@ -127,12 +130,15 @@ final class SaifuAppState {
 
     /// Incrementing revision forces SwiftUI views to refresh after store mutations.
     private(set) var revision: Int = 0
+    private(set) var isWebDavSyncInFlight: Bool = false
     var toastMessage: String?
+    var storageAlertMessage: String?
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         let fileURL = docs?.appendingPathComponent("saifu_v3.json")
         self.store = SaifuDataStore(storageURL: fileURL)
+        self.storageAlertMessage = self.store.loadError ?? self.store.lastPersistenceError
 
         let savedTheme = UserDefaults.standard.string(forKey: themeStorageKey)
         self.themeMode = savedTheme.flatMap(ThemeMode.init(rawValue:)) ?? .system
@@ -177,6 +183,10 @@ final class SaifuAppState {
         ) { [weak self] _ in
             self?.reloadFromExternalChange()
         }
+    }
+
+    func dismissStorageAlert() {
+        storageAlertMessage = nil
     }
 
     func reloadFromExternalChange() {
@@ -947,14 +957,14 @@ final class SaifuAppState {
         toAccountId: Int64? = nil
     ) throws {
         let activeAccounts = accounts
-        guard activeAccounts.count >= 2 else {
-            throw SaifuStoreError.validationFailed("结算转账需要至少 2 个不同账户（请先在资产页添加账户）")
+        guard let anchorAccount = activeAccounts.first else {
+            throw SaifuStoreError.validationFailed("请先在资产页创建至少一个账户")
         }
-        let sourceId = fromAccountId ?? activeAccounts[0].id
-        let destId = toAccountId ?? activeAccounts.first(where: { $0.id != sourceId })?.id ?? activeAccounts[1].id
-        guard sourceId != destId else {
-            throw SaifuStoreError.validationFailed("转出账户和转入账户不能相同")
-        }
+        // Default one-tap AA settlement uses the same anchor account for source & destination:
+        // BalanceDeltaCalculator allows same-account transfers when paidByMemberId + splits are set,
+        // ensuring zero personal account balance distortion while settling member balances accurately.
+        let sourceId = fromAccountId ?? anchorAccount.id
+        let destId = toAccountId ?? sourceId
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let tx = SaifuCore.Transaction(
             ledgerId: ledgerId,
@@ -978,13 +988,21 @@ final class SaifuAppState {
 
     @MainActor
     func syncSharedLedgerRoom(ledgerId: Int64) async throws -> String {
+        guard !isWebDavSyncInFlight else {
+            throw WebDavSyncError.networkError("云同步正在进行中，请稍候再试")
+        }
         guard let ledger = store.snapshot.ledgers.first(where: { $0.id == ledgerId }) else {
             throw SaifuStoreError.validationFailed("未找到共享账本")
         }
+        isWebDavSyncInFlight = true
+        defer { isWebDavSyncInFlight = false }
+        let fallbackSnapshot = store.snapshot
         let report = try await WebDavSyncClient.syncSharedLedgerRoom(
             config: webDavConfig,
             ledger: ledger,
-            localFullSnapshot: store.snapshot
+            latestLocalFullSnapshot: { [weak self] in
+                self?.store.snapshot ?? fallbackSnapshot
+            }
         )
         if !report.remoteCreatedFresh {
             store.applyMergedSnapshot(report.mergedFullSnapshot)
@@ -1089,8 +1107,11 @@ final class SaifuAppState {
             return msg
         }
 
+        // Standalone quick-capture refunds without an original expense ID are recorded as income (1:1 with Android)
+        let effectiveType: TransactionType = (parsed.type == .refund) ? .income : parsed.type
+
         let toAccountId: Int64?
-        if parsed.type == .transfer {
+        if effectiveType == .transfer {
             let dest = accounts.first(where: { $0.id == parsed.suggestedToAccountId && $0.id != primaryAccount.id })
                 ?? accounts.first(where: { $0.id != primaryAccount.id })
             guard let dest else {
@@ -1101,13 +1122,27 @@ final class SaifuAppState {
             toAccountId = nil
         }
 
+        let resolvedCategoryId: Int64?
+        if effectiveType == .transfer {
+            resolvedCategoryId = nil
+        } else {
+            let targetCatType: CategoryType = (effectiveType == .income) ? .income : .expense
+            if let suggestedId = parsed.suggestedCategoryId,
+               allCategories.contains(where: { $0.id == suggestedId && $0.type == targetCatType }) {
+                resolvedCategoryId = suggestedId
+            } else {
+                resolvedCategoryId = categories.first(where: { $0.type == targetCatType })?.id
+                    ?? allCategories.first(where: { $0.type == targetCatType })?.id
+            }
+        }
+
         let attachments = attachmentPath.map { [$0] } ?? []
         let tx = SaifuCore.Transaction(
             ledgerId: activeLedger.id,
-            type: parsed.type,
+            type: effectiveType,
             amountCents: amountCents,
             currencyCode: currency,
-            categoryId: parsed.type == .transfer ? nil : parsed.suggestedCategoryId,
+            categoryId: resolvedCategoryId,
             accountId: primaryAccount.id,
             toAccountId: toAccountId,
             occurredAtEpochMs: occurredMs,
@@ -1139,10 +1174,18 @@ final class SaifuAppState {
 
     @MainActor
     func syncWebDavIncremental(_ config: WebDavConfig) async throws -> String {
+        guard !isWebDavSyncInFlight else {
+            throw WebDavSyncError.networkError("云同步正在进行中，请稍候再试")
+        }
         saveWebDavConfig(config)
+        isWebDavSyncInFlight = true
+        defer { isWebDavSyncInFlight = false }
+        let fallbackSnapshot = store.snapshot
         let report = try await WebDavSyncClient.syncIncremental(
             config: config,
-            localSnapshot: store.snapshot
+            latestLocalSnapshot: { [weak self] in
+                self?.store.snapshot ?? fallbackSnapshot
+            }
         )
         store.applyMergedSnapshot(report.mergedSnapshot)
         ensureValidActiveLedger()
@@ -1155,7 +1198,12 @@ final class SaifuAppState {
 
     @MainActor
     func uploadBackupToWebDav(_ config: WebDavConfig) async throws -> String {
+        guard !isWebDavSyncInFlight else {
+            throw WebDavSyncError.networkError("云同步正在进行中，请稍候再试")
+        }
         saveWebDavConfig(config)
+        isWebDavSyncInFlight = true
+        defer { isWebDavSyncInFlight = false }
         let msg = try await WebDavSyncClient.uploadBackupJson(
             config: config,
             snapshot: store.snapshot
@@ -1168,7 +1216,12 @@ final class SaifuAppState {
 
     @MainActor
     func downloadAndRestoreFromWebDav(_ config: WebDavConfig) async throws -> String {
+        guard !isWebDavSyncInFlight else {
+            throw WebDavSyncError.networkError("云同步正在进行中，请稍候再试")
+        }
         saveWebDavConfig(config)
+        isWebDavSyncInFlight = true
+        defer { isWebDavSyncInFlight = false }
         let (remoteSnapshot, downloadedAttachments) = try await WebDavSyncClient.downloadBackupSnapshot(config: config)
         store.applyMergedSnapshot(remoteSnapshot)
         ensureValidActiveLedger()
@@ -1180,20 +1233,54 @@ final class SaifuAppState {
         return "已从云端覆盖恢复数据（\(store.snapshot.transactions.count) 笔账单\(attSuffix)）"
     }
 
+    @MainActor
     func triggerAutoWebDavSyncIfNeeded() {
-        guard webDavAutoSyncEnabled, webDavConfig.isConfigured else { return }
+        guard webDavAutoSyncEnabled,
+              webDavConfig.isConfigured,
+              !isWebDavSyncInFlight,
+              !store.isPersistenceSuspendedDueToLoadError else {
+            return
+        }
+        if webDavConfig.e2eeEnabled && !webDavConfig.isE2eeReady {
+            return
+        }
         let config = webDavConfig
-        let localSnapshot = store.snapshot
-        Task {
-            if let report = try? await WebDavSyncClient.syncIncremental(config: config, localSnapshot: localSnapshot) {
-                await MainActor.run {
-                    self.store.applyMergedSnapshot(report.mergedSnapshot)
-                    self.ensureValidActiveLedger()
-                    self.afterMutation(refreshCardReminders: true)
-                    var updated = self.webDavConfig
-                    updated.lastSyncEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
-                    self.saveWebDavConfig(updated)
+        isWebDavSyncInFlight = true
+
+        #if os(iOS)
+        var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "SaifuWebDavAutoSync") {
+            if bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskId)
+                bgTaskId = .invalid
+            }
+        }
+        #endif
+
+        Task { @MainActor [weak self] in
+            defer {
+                self?.isWebDavSyncInFlight = false
+                #if os(iOS)
+                if bgTaskId != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTaskId)
+                    bgTaskId = .invalid
                 }
+                #endif
+            }
+            guard let self else { return }
+            let fallbackSnapshot = self.store.snapshot
+            if let report = try? await WebDavSyncClient.syncIncremental(
+                config: config,
+                latestLocalSnapshot: { [weak self] in
+                    self?.store.snapshot ?? fallbackSnapshot
+                }
+            ) {
+                self.store.applyMergedSnapshot(report.mergedSnapshot)
+                self.ensureValidActiveLedger()
+                self.afterMutation(refreshCardReminders: true)
+                var updated = self.webDavConfig
+                updated.lastSyncEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
+                self.saveWebDavConfig(updated)
             }
         }
     }
@@ -1239,6 +1326,9 @@ final class SaifuAppState {
 
     private func afterMutation(refreshCardReminders: Bool = false) {
         revision += 1
+        if let err = store.lastPersistenceError {
+            storageAlertMessage = err
+        }
         if refreshCardReminders {
             syncCreditCardReminders()
         }

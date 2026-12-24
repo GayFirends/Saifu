@@ -936,7 +936,9 @@ struct AddTransactionView: View {
         let parsed = prefill.parsed
         isApplyingPrefill = true
 
-        txType = parsed.type
+        // Standalone smart capture has no related original expense ID; record refunds as income
+        let effectiveType: TransactionType = (parsed.type == .refund) ? .income : parsed.type
+        txType = effectiveType
         if prefill.effectiveAmountCents > 0 {
             expression = MoneyFormatter.formatEditableYuan(prefill.effectiveAmountCents)
         }
@@ -948,7 +950,7 @@ struct AddTransactionView: View {
             selectedAccountId = firstAcc.id
         }
 
-        if parsed.type == .transfer {
+        if effectiveType == .transfer {
             if let toId = parsed.suggestedToAccountId,
                toId != selectedAccountId,
                appState.accounts.contains(where: { $0.id == toId }) {
@@ -957,13 +959,14 @@ struct AddTransactionView: View {
                 selectedToAccountId = alt.id
             }
         } else {
+            let targetCatType: CategoryType = effectiveType == .income ? .income : .expense
             if let catId = parsed.suggestedCategoryId,
-               let cat = appState.allCategories.first(where: { $0.id == catId }) {
+               let cat = appState.allCategories.first(where: { $0.id == catId && $0.type == targetCatType }) {
                 selectedParentCategoryId = cat.parentId ?? cat.id
                 selectedCategoryId = cat.id
             } else {
-                let targetCatType: CategoryType = parsed.type == .income ? .income : .expense
                 let fallbackParent = appState.categories.first(where: { $0.type == targetCatType })?.id
+                    ?? appState.allCategories.first(where: { $0.type == targetCatType })?.id
                 selectedParentCategoryId = fallbackParent
                 selectedCategoryId = fallbackParent
             }

@@ -19,6 +19,7 @@ struct WebDavSyncView: View {
     @State private var statusIsError: Bool = false
     @State private var showingPullConfirm: Bool = false
     @State private var showingClearConfirm: Bool = false
+    @State private var didClearConfig: Bool = false
 
     private static let syncTimeFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -186,6 +187,16 @@ struct WebDavSyncView: View {
                 .disabled(isBusy || !draftConfig.isConfigured)
 
                 Button {
+                    appState.saveWebDavConfig(draftConfig)
+                    didClearConfig = false
+                    statusMessage = "已保存 WebDAV 与加密配置"
+                    statusIsError = false
+                } label: {
+                    Label("保存当前配置", systemImage: "square.and.arrow.down.on.square")
+                }
+                .disabled(isBusy)
+
+                Button {
                     runTask {
                         try await appState.testWebDavConnection(draftConfig)
                     }
@@ -250,6 +261,7 @@ struct WebDavSyncView: View {
         .navigationTitle(appState.strings.webDavTitle)
         .saifuInlineNavigationTitle()
         .onAppear {
+            didClearConfig = false
             let cfg = appState.webDavConfig
             serverUrl = cfg.serverUrl
             username = cfg.username
@@ -258,6 +270,11 @@ struct WebDavSyncView: View {
             syncAttachments = cfg.syncAttachments
             e2eeEnabled = cfg.e2eeEnabled
             e2eeSecret = cfg.e2eePassphrase
+        }
+        .onDisappear {
+            if !didClearConfig {
+                appState.saveWebDavConfig(draftConfig)
+            }
         }
         .confirmationDialog("确认从云端恢复数据？", isPresented: $showingPullConfirm, titleVisibility: .visible) {
             Button("拉取并覆盖本地数据", role: .destructive) {
@@ -271,6 +288,7 @@ struct WebDavSyncView: View {
         }
         .confirmationDialog("清除 WebDAV 凭据？", isPresented: $showingClearConfirm, titleVisibility: .visible) {
             Button("清除配置", role: .destructive) {
+                didClearConfig = true
                 WebDavConfigStore.clearAll()
                 let empty = WebDavConfig()
                 appState.saveWebDavConfig(empty)

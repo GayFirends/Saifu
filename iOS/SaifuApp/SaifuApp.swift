@@ -6,11 +6,33 @@ struct SaifuApp: App {
     @State private var appState = SaifuAppState()
     @Environment(\.scenePhase) private var scenePhase
 
+    private var showPrivacyShield: Bool {
+        appState.appLock.isLockEnabled && !appState.appLock.isLocked && scenePhase != .active
+    }
+
     var body: some Scene {
         WindowGroup {
             ZStack {
                 MainTabView()
                     .environment(appState)
+                    .blur(radius: showPrivacyShield ? 18 : 0)
+
+                if showPrivacyShield {
+                    ZStack {
+                        SaifuTheme.windowBackground.opacity(0.92)
+                            .ignoresSafeArea()
+                        VStack(spacing: 12) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.system(size: 40))
+                                .foregroundStyle(SaifuTheme.brandPrimary)
+                            Text("财簿隐私保护中")
+                                .font(.headline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .transition(.opacity)
+                    .zIndex(90)
+                }
 
                 if appState.appLock.isLocked {
                     AppLockOverlayView()
@@ -47,6 +69,16 @@ struct SaifuApp: App {
                     break
                 }
             }
+            .alert("本地存储提醒", isPresented: Binding(
+                get: { appState.storageAlertMessage != nil },
+                set: { if !$0 { appState.dismissStorageAlert() } }
+            )) {
+                Button("好", role: .cancel) {
+                    appState.dismissStorageAlert()
+                }
+            } message: {
+                Text(appState.storageAlertMessage ?? "")
+            }
         }
         #if os(macOS)
         .defaultSize(width: 1080, height: 740)
@@ -64,12 +96,19 @@ struct SaifuApp: App {
 
         #if os(macOS)
         Settings {
-            SettingsView()
-                .environment(appState)
-                .preferredColorScheme(appState.preferredColorScheme)
-                .environment(\.locale, appState.effectiveLocale)
-                .tint(SaifuTheme.brandPrimary)
-                .frame(width: 540, height: 560)
+            ZStack {
+                if appState.appLock.isLocked {
+                    AppLockOverlayView()
+                        .environment(appState)
+                } else {
+                    SettingsView()
+                        .environment(appState)
+                }
+            }
+            .preferredColorScheme(appState.preferredColorScheme)
+            .environment(\.locale, appState.effectiveLocale)
+            .tint(SaifuTheme.brandPrimary)
+            .frame(width: 540, height: 560)
         }
         #endif
     }

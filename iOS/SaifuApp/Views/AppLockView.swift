@@ -196,7 +196,7 @@ struct AppLockSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(lock.isLockEnabled ? "应用锁已开启" : "应用锁未开启")
                             .font(.headline)
-                        Text("采用随机盐值 SHA-256 哈希存储，切入后台超过 10 秒自动重新锁定。")
+                        Text("采用 PBKDF2-HMAC-SHA256 哈希保存于系统钥匙串，切入后台超过 10 秒自动重新锁定。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -322,11 +322,17 @@ struct PinSetupSheet: View {
         let lock = appState.appLock
         switch mode {
         case .disable:
+            if lock.remainingLockoutSeconds > 0 {
+                errorMessage = "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
+                return
+            }
             if lock.disableLock(currentPin: currentPin) {
                 onCompleted("已关闭应用锁")
                 dismiss()
             } else {
-                errorMessage = "当前 PIN 码不正确"
+                errorMessage = lock.remainingLockoutSeconds > 0
+                    ? "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
+                    : "当前 PIN 码不正确"
             }
         case .enable:
             guard PinSecurityHelper.isValidPinFormat(newPin) else {
@@ -344,8 +350,14 @@ struct PinSetupSheet: View {
                 errorMessage = "设置失败，请重试"
             }
         case .change:
-            guard lock.unlockWithPin(currentPin) else {
-                errorMessage = "当前 PIN 码不正确"
+            if lock.remainingLockoutSeconds > 0 {
+                errorMessage = "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
+                return
+            }
+            guard lock.verifyCurrentPin(currentPin) else {
+                errorMessage = lock.remainingLockoutSeconds > 0
+                    ? "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
+                    : "当前 PIN 码不正确"
                 return
             }
             guard PinSecurityHelper.isValidPinFormat(newPin) else {

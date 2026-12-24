@@ -23,6 +23,7 @@ targets:
         embed: true
     settings:
       base:
+        CODE_SIGN_ENTITLEMENTS: SaifuApp/SaifuApp.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.saifu.ios
         INFOPLIST_FILE: SaifuApp/Info.plist
         MARKETING_VERSION: "5.0.0"
@@ -43,6 +44,7 @@ targets:
         product: SaifuCore
     settings:
       base:
+        CODE_SIGN_ENTITLEMENTS: SaifuWidget/SaifuWidget.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: com.saifu.ios.widget
         INFOPLIST_FILE: SaifuWidget/Info.plist
         MARKETING_VERSION: "5.0.0"

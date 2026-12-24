@@ -12,13 +12,28 @@ import AppKit
 /// Content-addressed receipt image attachment storage under Documents/attachments/.
 /// Stores portable filenames `<sha256>.jpg` 1:1 compatible with Android's AttachmentStorage.
 enum AttachmentStorage {
+    private static var documentsDirectory: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    }
+
     private static var attachmentsDirectory: URL? {
-        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+        guard let docs = documentsDirectory else {
             return nil
         }
         let dir = docs.appendingPathComponent("attachments", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    static func validatedSha256(_ raw: String) -> String? {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.count == 64 else { return nil }
+        for ch in lower.unicodeScalars {
+            let v = ch.value
+            let isHex = (v >= 48 && v <= 57) || (v >= 97 && v <= 102)
+            if !isHex { return nil }
+        }
+        return lower
     }
 
     static func saveImageData(_ rawData: Data) -> String? {
@@ -41,33 +56,63 @@ enum AttachmentStorage {
     static func resolveURL(for storedPath: String) -> URL? {
         let trimmed = storedPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("/") {
-            let direct = URL(fileURLWithPath: trimmed)
-            if FileManager.default.fileExists(atPath: direct.path) {
+
+        // Allow legacy absolute paths ONLY if they resolve inside our own Documents directory
+        if trimmed.hasPrefix("/"), let docs = documentsDirectory {
+            let canonicalDocs = docs.standardizedFileURL.resolvingSymlinksInPath().path
+            let direct = URL(fileURLWithPath: trimmed).standardizedFileURL.resolvingSymlinksInPath()
+            if direct.path.hasPrefix(canonicalDocs + "/") && FileManager.default.fileExists(atPath: direct.path) {
                 return direct
             }
         }
+
         let portableName = SnapshotMerger.normalizePortableAttachmentName(trimmed)
-        return attachmentsDirectory?.appendingPathComponent(portableName)
+        let safeFileName = (portableName as NSString).lastPathComponent
+        guard !safeFileName.isEmpty,
+              safeFileName != ".",
+              safeFileName != "..",
+              !safeFileName.contains("/"),
+              !safeFileName.contains("\\"),
+              let dir = attachmentsDirectory else {
+            return nil
+        }
+        let candidate = dir.appendingPathComponent(safeFileName, isDirectory: false).standardizedFileURL
+        let canonicalDir = dir.standardizedFileURL.path
+        guard candidate.path.hasPrefix(canonicalDir + "/") else {
+            return nil
+        }
+        return candidate
     }
 
     static func hasLocalAttachment(hash: String) -> Bool {
-        let lower = hash.lowercased()
-        guard let url = attachmentsDirectory?.appendingPathComponent("\(lower).jpg") else { return false }
+        guard let validHash = validatedSha256(hash),
+              let url = attachmentsDirectory?.appendingPathComponent("\(validHash).jpg", isDirectory: false) else {
+            return false
+        }
         return FileManager.default.fileExists(atPath: url.path)
     }
 
     static func readAttachmentData(hash: String) -> Data? {
-        let lower = hash.lowercased()
-        guard let url = attachmentsDirectory?.appendingPathComponent("\(lower).jpg") else { return nil }
+        guard let validHash = validatedSha256(hash),
+              let url = attachmentsDirectory?.appendingPathComponent("\(validHash).jpg", isDirectory: false) else {
+            return nil
+        }
         return try? Data(contentsOf: url)
     }
 
     @discardableResult
     static func saveDownloadedAttachment(hash: String, data: Data) -> Bool {
-        let lower = hash.lowercased()
-        guard let dir = attachmentsDirectory else { return false }
-        let dest = dir.appendingPathComponent("\(lower).jpg")
+        guard let validHash = validatedSha256(hash),
+              let dir = attachmentsDirectory,
+              !data.isEmpty else {
+            return false
+        }
+        // Verify downloaded attachment bytes match expected SHA-256 content hash before writing
+        let actualHash = sha256Hex(data)
+        guard actualHash == validHash else {
+            return false
+        }
+        let dest = dir.appendingPathComponent("\(validHash).jpg", isDirectory: false)
         do {
             try data.write(to: dest, options: .atomic)
             return true
@@ -77,7 +122,7 @@ enum AttachmentStorage {
     }
 
     /// Normalizes all transaction attachmentPaths to portable `<sha256>.jpg` names
-    /// (migrating legacy UUID files on disk if present) and builds the Schema v4 attachment manifest.
+    /// (migrating legacy UUID files on disk if present) and builds the Schema v5 attachment manifest.
     static func prepareSnapshotWithAttachments(_ snapshot: BackupSnapshot) -> BackupSnapshot {
         guard let dir = attachmentsDirectory else { return snapshot }
         var manifestByHash: [String: AttachmentManifestItem] = [:]
@@ -115,9 +160,12 @@ enum AttachmentStorage {
         }
 
         // Preserve any already-known remote manifest items whose hashes are still referenced
+        let referencedHashes = Set(
+            normalizedTxs.flatMap(\.attachmentPaths).compactMap { SnapshotMerger.extractAttachmentHash($0) }
+        )
         for existing in snapshot.attachments {
             let lower = existing.sha256.lowercased()
-            if manifestByHash[lower] == nil {
+            if referencedHashes.contains(lower), manifestByHash[lower] == nil {
                 manifestByHash[lower] = existing
             }
         }
@@ -165,9 +213,40 @@ enum AttachmentStorage {
         }
         return img.jpegData(compressionQuality: 0.78)
         #elseif canImport(AppKit)
-        guard let nsImage = NSImage(data: data),
-              let tiff = nsImage.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
+        guard let nsImage = NSImage(data: data) else { return nil }
+        let maxSide: CGFloat = 1440
+        let origSize = nsImage.size
+        guard origSize.width > 0 && origSize.height > 0 else { return nil }
+        let scale = min(1.0, maxSide / max(origSize.width, origSize.height))
+        let targetW = max(1, Int((origSize.width * scale).rounded()))
+        let targetH = max(1, Int((origSize.height * scale).rounded()))
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: targetW,
+            pixelsHigh: targetH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        bitmap.size = NSSize(width: targetW, height: targetH)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: bitmap) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            nsImage.draw(
+                in: NSRect(x: 0, y: 0, width: targetW, height: targetH),
+                from: .zero,
+                operation: .copy,
+                fraction: 1.0
+            )
+        }
+        NSGraphicsContext.restoreGraphicsState()
         return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.78])
         #else
         return data

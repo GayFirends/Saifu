@@ -163,22 +163,26 @@ enum WebDavSyncClient {
     }
 
     /// Full Phase 5 bidirectional incremental merge sync + SHA-256 attachment sync + optional E2EE.
+    /// Reads fresh local state via `latestLocalSnapshot` AFTER remote download & attachment transfer
+    /// so edits made by the user while network I/O is in flight are never clobbered.
     static func syncIncremental(
         config: WebDavConfig,
-        localSnapshot: BackupSnapshot
+        latestLocalSnapshot: @escaping @MainActor () -> BackupSnapshot
     ) async throws -> WebDavSyncReport {
         try validateConfigForTransfer(config)
         let baseUrl = try normalizedBaseUrl(config.serverUrl)
         let folderSegments = normalizedFolderSegments(config.remoteFolder)
         try await ensureDirectories(baseUrl: baseUrl, segments: folderSegments, config: config)
 
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let preparedLocal = AttachmentStorage.prepareSnapshotWithAttachments(localSnapshot)
         let remotePayload = try await downloadRemoteJsonIfExists(
             baseUrl: baseUrl,
             folderSegments: folderSegments,
             config: config
         )
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let initialLocal = await MainActor.run { latestLocalSnapshot() }
+        let preparedLocal = AttachmentStorage.prepareSnapshotWithAttachments(initialLocal)
 
         if let remotePayload {
             let remoteSnapshot = try decodeDownloadedSnapshot(remotePayload, config: config)
@@ -193,25 +197,39 @@ enum WebDavSyncClient {
                     try await ensureDirectories(baseUrl: baseUrl, segments: attSegments, config: config)
                     for hash in hashesToUpload {
                         guard let bytes = AttachmentStorage.readAttachmentData(hash: hash) else { continue }
-                        if try await !attachmentExists(baseUrl: baseUrl, attSegments: attSegments, hash: hash, config: config) {
+                        if try await !attachmentExists(baseUrl: baseUrl, attSegments: attSegments, hash: hash, encrypted: config.e2eeEnabled, config: config) {
                             try await uploadAttachment(baseUrl: baseUrl, attSegments: attSegments, hash: hash, data: bytes, config: config)
                             uploadedCount += 1
                         }
                     }
                 }
-                let hashesToDownload = mergeResult.summary.requiredDownloadAttachmentHashes
+                let allReferencedHashes = Set(
+                    mergeResult.mergedSnapshot.transactions
+                        .flatMap(\.attachmentPaths)
+                        .compactMap { SnapshotMerger.extractAttachmentHash($0) }
+                )
+                let hashesToDownload = mergeResult.summary.requiredDownloadAttachmentHashes.union(
+                    allReferencedHashes.filter { !AttachmentStorage.hasLocalAttachment(hash: $0) }
+                )
                 for hash in hashesToDownload {
                     if AttachmentStorage.hasLocalAttachment(hash: hash) { continue }
                     if let bytes = try await downloadAttachmentIfExists(baseUrl: baseUrl, attSegments: attSegments, hash: hash, config: config) {
-                        if AttachmentStorage.saveDownloadedAttachment(hash: hash, data: bytes) {
-                            downloadedCount += 1
+                        guard AttachmentStorage.saveDownloadedAttachment(hash: hash, data: bytes) else {
+                            throw WebDavSyncError.networkError("附件 \(hash.prefix(8)) 完整性校验失败（SHA-256 不匹配）")
                         }
+                        downloadedCount += 1
                     }
                 }
             }
 
-            let finalSnapshot = AttachmentStorage.prepareSnapshotWithAttachments(mergeResult.mergedSnapshot)
-            let encoded = try encodeSnapshotForUpload(finalSnapshot, config: config, nowEpochMs: nowMs)
+            // Re-read the freshest local snapshot right before commit & upload so concurrent user edits are preserved
+            let commitNowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let freshLocal = AttachmentStorage.prepareSnapshotWithAttachments(
+                await MainActor.run { latestLocalSnapshot() }
+            )
+            let finalMerged = SnapshotMerger.merge(local: freshLocal, remote: mergeResult.mergedSnapshot, nowEpochMs: commitNowMs).mergedSnapshot
+            let finalSnapshot = AttachmentStorage.prepareSnapshotWithAttachments(finalMerged)
+            let encoded = try encodeSnapshotForUpload(finalSnapshot, config: config, nowEpochMs: commitNowMs)
             try await putJsonFile(
                 baseUrl: baseUrl,
                 folderSegments: folderSegments,
@@ -235,13 +253,17 @@ enum WebDavSyncClient {
                 try await ensureDirectories(baseUrl: baseUrl, segments: attSegments, config: config)
                 for item in preparedLocal.attachments {
                     guard let bytes = AttachmentStorage.readAttachmentData(hash: item.sha256) else { continue }
-                    if try await !attachmentExists(baseUrl: baseUrl, attSegments: attSegments, hash: item.sha256, config: config) {
+                    if try await !attachmentExists(baseUrl: baseUrl, attSegments: attSegments, hash: item.sha256, encrypted: config.e2eeEnabled, config: config) {
                         try await uploadAttachment(baseUrl: baseUrl, attSegments: attSegments, hash: item.sha256, data: bytes, config: config)
                         uploadedCount += 1
                     }
                 }
             }
-            let encoded = try encodeSnapshotForUpload(preparedLocal, config: config, nowEpochMs: nowMs)
+            let commitNowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let freshLocal = AttachmentStorage.prepareSnapshotWithAttachments(
+                await MainActor.run { latestLocalSnapshot() }
+            )
+            let encoded = try encodeSnapshotForUpload(freshLocal, config: config, nowEpochMs: commitNowMs)
             try await putJsonFile(
                 baseUrl: baseUrl,
                 folderSegments: folderSegments,
@@ -251,7 +273,7 @@ enum WebDavSyncClient {
             )
 
             return WebDavSyncReport(
-                mergedSnapshot: preparedLocal,
+                mergedSnapshot: freshLocal,
                 mergeSummary: SnapshotMergeSummary(),
                 uploadedAttachmentCount: uploadedCount,
                 downloadedAttachmentCount: 0,
@@ -278,7 +300,7 @@ enum WebDavSyncClient {
             try await ensureDirectories(baseUrl: baseUrl, segments: attSegments, config: config)
             for item in prepared.attachments {
                 guard let bytes = AttachmentStorage.readAttachmentData(hash: item.sha256) else { continue }
-                if try await !attachmentExists(baseUrl: baseUrl, attSegments: attSegments, hash: item.sha256, config: config) {
+                if try await !attachmentExists(baseUrl: baseUrl, attSegments: attSegments, hash: item.sha256, encrypted: config.e2eeEnabled, config: config) {
                     try await uploadAttachment(baseUrl: baseUrl, attSegments: attSegments, hash: item.sha256, data: bytes, config: config)
                     uploadedAttachments += 1
                 }
@@ -326,9 +348,10 @@ enum WebDavSyncClient {
             for hash in hashes {
                 if AttachmentStorage.hasLocalAttachment(hash: hash) { continue }
                 if let bytes = try await downloadAttachmentIfExists(baseUrl: baseUrl, attSegments: attSegments, hash: hash, config: config) {
-                    if AttachmentStorage.saveDownloadedAttachment(hash: hash, data: bytes) {
-                        downloadedCount += 1
+                    guard AttachmentStorage.saveDownloadedAttachment(hash: hash, data: bytes) else {
+                        throw WebDavSyncError.networkError("附件 \(hash.prefix(8)) 完整性校验失败（SHA-256 不匹配）")
                     }
+                    downloadedCount += 1
                 }
             }
         }
@@ -339,7 +362,7 @@ enum WebDavSyncClient {
     static func syncSharedLedgerRoom(
         config: WebDavConfig,
         ledger: Ledger,
-        localFullSnapshot: BackupSnapshot
+        latestLocalFullSnapshot: @escaping @MainActor () -> BackupSnapshot
     ) async throws -> SharedRoomSyncReport {
         try validateConfigForTransfer(config)
         guard ledger.isShared else { throw WebDavSyncError.sharedLedgerNotEnabled }
@@ -347,7 +370,8 @@ enum WebDavSyncClient {
         let safeRoomCode = sanitizeRoomCode(ledger.sharedRoomCode ?? "")
         let baseUrl = try normalizedBaseUrl(config.serverUrl)
         let roomSegments = normalizedFolderSegments(config.remoteFolder) + [sharedFolderName, safeRoomCode]
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        try await ensureDirectories(baseUrl: baseUrl, segments: roomSegments, config: config)
 
         let roomFileUrl = buildFileUrl(baseUrl: baseUrl, folderSegments: roomSegments, fileName: sharedRoomFileName)
         let getReq = makeRequest(url: roomFileUrl, method: "GET", config: config)
@@ -365,12 +389,13 @@ enum WebDavSyncClient {
             throw WebDavSyncError.httpError(getCode, "下载共享房间数据失败")
         }
 
-        try await ensureDirectories(baseUrl: baseUrl, segments: roomSegments, config: config)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let freshLocalFull = await MainActor.run { latestLocalFullSnapshot() }
 
         if let remotePayload {
             let remoteRoom = try decodeDownloadedSnapshot(remotePayload, config: config)
             let mergeResult = SharedLedgerCalculator.mergeSharedLedgerSnapshot(
-                localFull: localFullSnapshot,
+                localFull: freshLocalFull,
                 remoteRoom: remoteRoom,
                 ledgerId: ledger.id,
                 nowEpochMs: nowMs
@@ -400,7 +425,7 @@ enum WebDavSyncClient {
             )
         } else {
             let roomSnapshot = SharedLedgerCalculator.extractSharedLedgerSnapshot(
-                fullSnapshot: localFullSnapshot,
+                fullSnapshot: freshLocalFull,
                 ledgerId: ledger.id,
                 nowEpochMs: nowMs
             )
@@ -417,7 +442,7 @@ enum WebDavSyncClient {
                 roomCode: safeRoomCode,
                 memberCount: roomSnapshot.ledgerMembers.filter { !$0.isArchived }.count,
                 transactionCount: roomSnapshot.transactions.count,
-                mergedFullSnapshot: localFullSnapshot,
+                mergedFullSnapshot: freshLocalFull,
                 mergeSummary: SnapshotMergeSummary(),
                 remoteCreatedFresh: true,
                 encrypted: config.isE2eeReady
@@ -519,16 +544,24 @@ enum WebDavSyncClient {
         return nil
     }
 
+    private static func attachmentFileName(hash: String, encrypted: Bool) -> String {
+        let lower = hash.lowercased()
+        return encrypted ? "\(lower).jpg.enc" : "\(lower).jpg"
+    }
+
     private static func attachmentExists(
         baseUrl: URL,
         attSegments: [String],
         hash: String,
+        encrypted: Bool,
         config: WebDavConfig
     ) async throws -> Bool {
-        let url = buildFileUrl(baseUrl: baseUrl, folderSegments: attSegments, fileName: "\(hash.lowercased()).jpg")
+        let url = buildFileUrl(baseUrl: baseUrl, folderSegments: attSegments, fileName: attachmentFileName(hash: hash, encrypted: encrypted))
         let headReq = makeRequest(url: url, method: "HEAD", config: config)
         let (_, code) = try await perform(headReq)
-        return (200...299).contains(code)
+        if (200...299).contains(code) { return true }
+        if code == 404 { return false }
+        throw WebDavSyncError.httpError(code, "检查远端附件 \(hash.prefix(8)) 失败")
     }
 
     private static func uploadAttachment(
@@ -538,14 +571,47 @@ enum WebDavSyncClient {
         data: Data,
         config: WebDavConfig
     ) async throws {
-        let url = buildFileUrl(baseUrl: baseUrl, folderSegments: attSegments, fileName: "\(hash.lowercased()).jpg")
+        let encrypt = config.e2eeEnabled
+        if encrypt {
+            guard config.isE2eeReady else { throw WebDavSyncError.e2eePassphraseTooShort }
+        }
+        let payload: Data
+        let contentType: String
+        if encrypt {
+            payload = try SnapshotCryptoCodec.encryptBytes(data, passphrase: config.e2eePassphrase)
+            contentType = "application/octet-stream"
+        } else {
+            payload = data
+            contentType = "image/jpeg"
+        }
+        let url = buildFileUrl(baseUrl: baseUrl, folderSegments: attSegments, fileName: attachmentFileName(hash: hash, encrypted: encrypt))
         var putReq = makeRequest(url: url, method: "PUT", config: config)
-        putReq.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
-        putReq.httpBody = data
+        putReq.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        putReq.httpBody = payload
         let (_, code) = try await perform(putReq)
         guard (200...299).contains(code) else {
             throw WebDavSyncError.httpError(code, "上传附件 \(hash.prefix(8)) 失败")
         }
+    }
+
+    private static func fetchRawAttachmentIfExists(
+        baseUrl: URL,
+        attSegments: [String],
+        hash: String,
+        encrypted: Bool,
+        config: WebDavConfig
+    ) async throws -> Data? {
+        let url = buildFileUrl(baseUrl: baseUrl, folderSegments: attSegments, fileName: attachmentFileName(hash: hash, encrypted: encrypted))
+        let getReq = makeRequest(url: url, method: "GET", config: config)
+        let (data, code) = try await perform(getReq)
+        if code == 404 { return nil }
+        guard (200...299).contains(code) else {
+            throw WebDavSyncError.httpError(code, "下载附件 \(hash.prefix(8)) 失败")
+        }
+        guard !data.isEmpty else {
+            throw WebDavSyncError.emptyResponse
+        }
+        return data
     }
 
     private static func downloadAttachmentIfExists(
@@ -554,12 +620,33 @@ enum WebDavSyncClient {
         hash: String,
         config: WebDavConfig
     ) async throws -> Data? {
-        let url = buildFileUrl(baseUrl: baseUrl, folderSegments: attSegments, fileName: "\(hash.lowercased()).jpg")
-        let getReq = makeRequest(url: url, method: "GET", config: config)
-        let (data, code) = try await perform(getReq)
-        if code == 404 { return nil }
-        guard (200...299).contains(code), !data.isEmpty else { return nil }
-        return data
+        let secret = config.e2eePassphrase
+        if config.e2eeEnabled {
+            if let encData = try await fetchRawAttachmentIfExists(baseUrl: baseUrl, attSegments: attSegments, hash: hash, encrypted: true, config: config) {
+                guard config.isE2eeReady else { throw WebDavSyncError.e2eePassphraseTooShort }
+                return try SnapshotCryptoCodec.decryptBytes(encData, passphrase: secret)
+            }
+            // Fallback to legacy plaintext .jpg when migrating an existing remote
+            guard let plainData = try await fetchRawAttachmentIfExists(baseUrl: baseUrl, attSegments: attSegments, hash: hash, encrypted: false, config: config) else {
+                return nil
+            }
+            if SnapshotCryptoCodec.isEncryptedBinary(plainData) {
+                guard config.isE2eeReady else { throw WebDavSyncError.e2eePassphraseTooShort }
+                return try SnapshotCryptoCodec.decryptBytes(plainData, passphrase: secret)
+            }
+            return plainData
+        } else {
+            if let plainData = try await fetchRawAttachmentIfExists(baseUrl: baseUrl, attSegments: attSegments, hash: hash, encrypted: false, config: config) {
+                if SnapshotCryptoCodec.isEncryptedBinary(plainData) {
+                    throw WebDavSyncError.e2eePassphraseTooShort
+                }
+                return plainData
+            }
+            if try await fetchRawAttachmentIfExists(baseUrl: baseUrl, attSegments: attSegments, hash: hash, encrypted: true, config: config) != nil {
+                throw WebDavSyncError.e2eePassphraseTooShort
+            }
+            return nil
+        }
     }
 
     // MARK: - Helpers
@@ -648,12 +735,28 @@ enum WebDavConfigStore {
         let lastSync = defaults.object(forKey: lastSyncKey) as? Int64
         let syncAttachments = defaults.object(forKey: syncAttachmentsKey) as? Bool ?? true
         let e2eeEnabled = defaults.bool(forKey: e2eeEnabledKey)
-        let password = readSecretFromKeychain(account: keychainPasswordAccount)
-            ?? defaults.string(forKey: fallbackPasswordKey)
-            ?? ""
-        let e2eeSecret = readSecretFromKeychain(account: keychainE2eeAccount)
-            ?? defaults.string(forKey: fallbackE2eeKey)
-            ?? ""
+
+        // One-time migration: move any legacy plaintext UserDefaults fallback secrets into Keychain and scrub UserDefaults
+        var password = readSecretFromKeychain(account: keychainPasswordAccount) ?? ""
+        if let legacyPassword = defaults.string(forKey: fallbackPasswordKey) {
+            if password.isEmpty && !legacyPassword.isEmpty {
+                if saveSecretToKeychain(legacyPassword, account: keychainPasswordAccount) {
+                    password = legacyPassword
+                }
+            }
+            defaults.removeObject(forKey: fallbackPasswordKey)
+        }
+
+        var e2eeSecret = readSecretFromKeychain(account: keychainE2eeAccount) ?? ""
+        if let legacyE2ee = defaults.string(forKey: fallbackE2eeKey) {
+            if e2eeSecret.isEmpty && !legacyE2ee.isEmpty {
+                if saveSecretToKeychain(legacyE2ee, account: keychainE2eeAccount) {
+                    e2eeSecret = legacyE2ee
+                }
+            }
+            defaults.removeObject(forKey: fallbackE2eeKey)
+        }
+
         return WebDavConfig(
             serverUrl: serverUrl,
             username: username,
@@ -679,16 +782,11 @@ enum WebDavConfigStore {
         } else {
             defaults.removeObject(forKey: lastSyncKey)
         }
-        if saveSecretToKeychain(config.password, account: keychainPasswordAccount) {
-            defaults.removeObject(forKey: fallbackPasswordKey)
-        } else {
-            defaults.set(config.password, forKey: fallbackPasswordKey)
-        }
-        if saveSecretToKeychain(config.e2eePassphrase, account: keychainE2eeAccount) {
-            defaults.removeObject(forKey: fallbackE2eeKey)
-        } else {
-            defaults.set(config.e2eePassphrase, forKey: fallbackE2eeKey)
-        }
+        // Store secrets strictly in Keychain — never fall back to plaintext UserDefaults
+        _ = saveSecretToKeychain(config.password, account: keychainPasswordAccount)
+        defaults.removeObject(forKey: fallbackPasswordKey)
+        _ = saveSecretToKeychain(config.e2eePassphrase, account: keychainE2eeAccount)
+        defaults.removeObject(forKey: fallbackE2eeKey)
     }
 
     static func loadAutoSyncEnabled() -> Bool {

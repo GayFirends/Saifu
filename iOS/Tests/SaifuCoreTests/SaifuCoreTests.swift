@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Testing
 @testable import SaifuCore
 
@@ -1441,5 +1442,297 @@ struct SaifuCoreTests {
         let origBal = localFull.accounts.first(where: { $0.id == 1 })!.balanceCents
         let newBal = roomMerged.accounts.first(where: { $0.id == 1 })!.balanceCents
         #expect(newBal == origBal - 4_000)
+    }
+
+    // MARK: - Step 3 Security, Data Integrity & Sync Hardening Tests
+
+    @Test("Step 3 PinSecurityHelper uses PBKDF2-HMAC-SHA256, flags rehash, and verifies legacy v1 hashes")
+    func testStep3PinSecurityHelperPbkdf2AndLegacyCompat() {
+        let hash = PinSecurityHelper.hashPin("2580")
+        #expect(hash != nil)
+        #expect(hash?.hasPrefix("pbkdf2_sha256:120000:") == true)
+        #expect(PinSecurityHelper.needsRehash(hash) == false)
+        #expect(PinSecurityHelper.verifyPin("2580", storedHash: hash) == true)
+        #expect(PinSecurityHelper.verifyPin("0852", storedHash: hash) == false)
+
+        // Legacy v1 format: "<saltHex>:<sha256(saltHex:pin)>"
+        let legacySalt = "00112233445566778899aabbccddeeff"
+        let legacyDigest = legacySha256Hex("\(legacySalt):2580")
+        let legacyHash = "\(legacySalt):\(legacyDigest)"
+        #expect(PinSecurityHelper.verifyPin("2580", storedHash: legacyHash) == true)
+        #expect(PinSecurityHelper.verifyPin("9999", storedHash: legacyHash) == false)
+        #expect(PinSecurityHelper.needsRehash(legacyHash) == true)
+        #expect(PinSecurityHelper.needsRehash(nil) == false)
+    }
+
+    private func legacySha256Hex(_ input: String) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    @Test("Step 3 SaifuDataStore preserves corrupt startup file, suspends persistence, and recovers on restore")
+    func testStep3StartupCorruptionPreservation() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("saifu-corrupt-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let fileUrl = tempDir.appendingPathComponent("saifu_v3.json")
+        let corruptPayload = "{not valid json at all"
+        try corruptPayload.write(to: fileUrl, atomically: true, encoding: .utf8)
+
+        let store = SaifuDataStore(storageURL: fileUrl)
+        #expect(store.loadError != nil)
+        #expect(store.isPersistenceSuspendedDueToLoadError == true)
+
+        // Verify timestamped corrupt backup copy was created
+        let files = try fm.contentsOfDirectory(atPath: tempDir.path)
+        let backupFile = files.first { $0.hasPrefix("saifu_v3.corrupt-") && $0.hasSuffix(".json") }
+        #expect(backupFile != nil)
+        if let backupFile {
+            let backupContents = try String(contentsOf: tempDir.appendingPathComponent(backupFile), encoding: .utf8)
+            #expect(backupContents == corruptPayload)
+        }
+
+        // Mutations while suspended must NOT overwrite the original corrupt file on disk
+        _ = try store.addTransaction(Transaction(
+            type: .expense,
+            amountCents: 1_500,
+            categoryId: 1,
+            accountId: 1,
+            occurredAtEpochMs: 1_700_000_000_000,
+            note: "suspended write"
+        ))
+        let stillCorrupt = try String(contentsOf: fileUrl, encoding: .utf8)
+        #expect(stillCorrupt == corruptPayload)
+
+        // Explicit restore lifts suspension and persists valid snapshot to disk
+        let cleanJson = try JsonBackupCodec.encode(DefaultSeedData.createDemoSnapshot())
+        try store.restoreFromJson(cleanJson)
+        #expect(store.loadError == nil)
+        #expect(store.isPersistenceSuspendedDueToLoadError == false)
+        let persisted = try String(contentsOf: fileUrl, encoding: .utf8)
+        #expect(persisted != corruptPayload)
+        let reloaded = try JsonBackupCodec.decode(persisted)
+        #expect(reloaded.transactions.count == store.snapshot.transactions.count)
+    }
+
+    @Test("Step 3 SaifuDataStore applies FX-aware balance deltas on insert, update, delete, and bill import")
+    func testStep3StoreFxAwareBalanceDeltas() throws {
+        let store = SaifuDataStore(storageURL: nil)
+        _ = try store.upsertCurrencyRate(CurrencyRate(
+            currencyCode: "USD",
+            displayName: "美元",
+            symbol: "$",
+            rateToCny: 7.20
+        ))
+        let usdAcc = store.upsertAccount(Account(
+            name: "美元储蓄卡",
+            type: .debitCard,
+            balanceCents: 0,
+            currencyCode: "USD"
+        ))
+        let cnyInitial = store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents
+
+        // 1. $10.00 USD expense paid from CNY account 1 -> -7,200 CNY cents
+        var fxExp = try store.addTransaction(Transaction(
+            type: .expense,
+            amountCents: 1_000,
+            currencyCode: "USD",
+            categoryId: 1,
+            accountId: 1,
+            occurredAtEpochMs: 1_700_000_000_000
+        ))
+        #expect(store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents == cnyInitial - 7_200)
+
+        // 2. Update to $20.00 USD -> -14,400 CNY cents total
+        fxExp.amountCents = 2_000
+        try store.updateTransaction(fxExp)
+        #expect(store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents == cnyInitial - 14_400)
+
+        // 3. Delete expense -> CNY balance restored
+        try store.deleteTransaction(id: fxExp.id)
+        #expect(store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents == cnyInitial)
+
+        // 4. $10.00 USD transfer from CNY account 1 -> USD account -> -7,200 CNY, +1,000 USD
+        _ = try store.addTransaction(Transaction(
+            type: .transfer,
+            amountCents: 1_000,
+            currencyCode: "USD",
+            accountId: 1,
+            toAccountId: usdAcc.id,
+            occurredAtEpochMs: 1_700_000_001_000
+        ))
+        #expect(store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents == cnyInitial - 7_200)
+        #expect(store.snapshot.accounts.first(where: { $0.id == usdAcc.id })!.balanceCents == 1_000)
+
+        // 5. Bill import of $5.00 USD expense into CNY account 1 -> -3,600 CNY cents
+        let beforeImport = store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents
+        let item = ImportedBillItem(
+            externalId: "applecard:fx-1",
+            source: .appleCard,
+            occurredAtEpochMs: 1_700_000_002_000,
+            type: .expense,
+            amountCents: 500,
+            counterparty: "Blue Bottle",
+            description: "Latte",
+            paymentMethod: "Apple Card",
+            suggestedCategoryId: 1,
+            suggestedCategoryName: "餐饮",
+            note: "Blue Bottle",
+            isDuplicate: false,
+            currencyCode: "USD"
+        )
+        let imported = try store.importBillItems([item], accountId: 1)
+        #expect(imported == 1)
+        #expect(store.snapshot.accounts.first(where: { $0.id == 1 })!.balanceCents == beforeImport - 3_600)
+    }
+
+    @Test("Step 3 SaifuDataStore enforces tombstone-aware IDs, ledger-scoped tombstones, and updatedAt bumps")
+    func testStep3TombstoneScopedIdsAndUpdatedAt() throws {
+        let store = SaifuDataStore(storageURL: nil)
+
+        // Tombstone-aware ID allocation prevents reusing tombstoned IDs
+        var seeded = store.snapshot
+        seeded.tombstones.append(contentsOf: [
+            SyncTombstone(entityType: .account, entityKey: "99", deletedAtEpochMs: 1_700_000_000_000),
+            SyncTombstone(entityType: .tag, entityKey: "77", deletedAtEpochMs: 1_700_000_000_000),
+            SyncTombstone(entityType: .category, entityKey: "400", deletedAtEpochMs: 1_700_000_000_000),
+            SyncTombstone(entityType: .ledger, entityKey: "15", deletedAtEpochMs: 1_700_000_000_000),
+            SyncTombstone(entityType: .budget, entityKey: "50", deletedAtEpochMs: 1_700_000_000_000)
+        ])
+        store.applyMergedSnapshot(seeded)
+
+        let nextAcc = store.upsertAccount(Account(name: "新卡", type: .debitCard))
+        #expect(nextAcc.id == 100)
+        let nextTag = store.upsertTag(Tag(name: "新标签"))
+        #expect(nextTag.id == 78)
+        let nextCat = store.upsertCategory(Category(name: "新分类", type: .expense, iconKey: "tag", colorHex: "#0F766E"))
+        #expect(nextCat.id == 401)
+        store.upsertBudget(yearMonth: "2026-12", categoryId: nil, limitCents: 100_000, ledgerId: 1)
+        #expect(store.snapshot.budgets.last?.id == 51)
+
+        // Create second ledger (must skip tombstoned ID 15) and verify ledgerId is captured on tombstones
+        let ledger2 = try store.upsertLedger(Ledger(name: "合租账本", baseCurrencyCode: "CNY", isShared: true, sharedRoomCode: "ROOM-2"))
+        #expect(ledger2.id == 16)
+        let tx = try store.addTransaction(Transaction(
+            ledgerId: ledger2.id,
+            type: .expense,
+            amountCents: 3_000,
+            categoryId: 1,
+            accountId: 1,
+            occurredAtEpochMs: 1_700_000_000_000
+        ))
+        try store.deleteTransaction(id: tx.id)
+        let txTomb = store.snapshot.tombstones.first { $0.entityType == .transaction && $0.entityKey == String(tx.id) }
+        #expect(txTomb?.ledgerId == ledger2.id)
+
+        let member = try store.upsertLedgerMember(LedgerMember(ledgerId: ledger2.id, name: "室友"))
+        store.deleteLedgerMember(id: member.id)
+        let memTomb = store.snapshot.tombstones.first { $0.entityType == .ledgerMember && $0.entityKey == String(member.id) }
+        #expect(memTomb?.ledgerId == ledger2.id)
+
+        let goal = try store.upsertSavingsGoal(SavingsGoal(ledgerId: ledger2.id, name: "合租押金", targetAmountCents: 50_000))
+        let contrib = try store.addSavingsContribution(SavingsContribution(goalId: goal.id, amountCents: 10_000, occurredAtEpochMs: 1_700_000_000_000))
+        store.deleteSavingsContribution(id: contrib.id)
+        let contribTomb = store.snapshot.tombstones.first { $0.entityType == .savingsContribution && $0.entityKey == String(contrib.id) }
+        #expect(contribTomb?.ledgerId == ledger2.id)
+
+        // Verify updatedAtEpochMs bumps on recurring, installment, and ledger mutations
+        var rule = try store.upsertRecurringRule(RecurringRule(
+            ledgerId: ledger2.id,
+            name: "宽带",
+            type: .expense,
+            amountCents: 10_000,
+            categoryId: 1,
+            accountId: 1,
+            frequency: .monthly,
+            interval: 1,
+            dayOfMonth: 1,
+            startDateIso: "2026-01-01",
+            nextRunDateIso: "2026-01-01",
+            updatedAtEpochMs: 1
+        ))
+        _ = try store.executeRecurringRuleNow(ruleId: rule.id, date: CalendarDate(year: 2026, month: 1, day: 1))
+        rule = store.snapshot.recurringRules.first(where: { $0.id == rule.id })!
+        #expect(rule.updatedAtEpochMs > 1)
+
+        var plan = try store.upsertInstallmentPlan(InstallmentPlan(
+            ledgerId: ledger2.id,
+            name: "耳机分期",
+            accountId: 5,
+            categoryId: 1,
+            totalPrincipalCents: 30_000,
+            totalPeriods: 3,
+            startDateIso: "2026-01-01",
+            nextDueDateIso: "2026-01-01",
+            updatedAtEpochMs: 1
+        ))
+        _ = try store.postNextInstallmentPeriod(planId: plan.id, date: CalendarDate(year: 2026, month: 1, day: 1))
+        plan = store.snapshot.installmentPlans.first(where: { $0.id == plan.id })!
+        #expect(plan.updatedAtEpochMs > 1)
+
+        try store.archiveLedger(id: ledger2.id)
+        #expect(store.snapshot.ledgers.first(where: { $0.id == ledger2.id })!.updatedAtEpochMs > ledger2.updatedAtEpochMs)
+    }
+
+    @Test("Step 3 SaifuDataStore enforces reimbursement atomicity/rollback and savings goal bounds/status")
+    func testStep3ReimbursementRollbackAndSavingsConsistency() throws {
+        let store = SaifuDataStore(storageURL: nil)
+
+        // 1. Reimbursement validation rejects missing receiveAccountId without mutating expense status
+        let exp = try store.addTransaction(Transaction(
+            type: .expense,
+            amountCents: 12_000,
+            categoryId: 1,
+            accountId: 1,
+            occurredAtEpochMs: 1_700_000_000_000,
+            note: "高铁票",
+            reimbursementStatus: .pending
+        ))
+        #expect(throws: SaifuStoreError.self) {
+            _ = try store.reimburseExpenses(expenseIds: [exp.id], receiveAccountId: 9999)
+        }
+        #expect(store.snapshot.transactions.first(where: { $0.id == exp.id })?.reimbursementStatus == .pending)
+
+        // 2. Reimburse succeeds, and deleting the reimbursement inflow rolls expense back to .pending
+        let count = try store.reimburseExpenses(expenseIds: [exp.id], receiveAccountId: 3)
+        #expect(count == 1)
+        #expect(store.snapshot.transactions.first(where: { $0.id == exp.id })?.reimbursementStatus == .reimbursed)
+        let inflow = store.snapshot.transactions.first { $0.relatedTransactionId == exp.id && $0.isReimbursementInflow }
+        #expect(inflow != nil)
+        if let inflow {
+            try store.deleteTransaction(id: inflow.id)
+        }
+        #expect(store.snapshot.transactions.first(where: { $0.id == exp.id })?.reimbursementStatus == .pending)
+
+        // 3. Savings goal withdrawal bounds & status synchronization
+        let goal = try store.upsertSavingsGoal(SavingsGoal(name: "应急金", targetAmountCents: 10_000))
+        _ = try store.addSavingsContribution(SavingsContribution(goalId: goal.id, amountCents: 6_000, occurredAtEpochMs: 1_700_000_000_000))
+        #expect(store.snapshot.savingsGoals.first(where: { $0.id == goal.id })?.status == .active)
+
+        // Withdrawal exceeding saved amount must be rejected
+        #expect(throws: SaifuStoreError.self) {
+            _ = try store.addSavingsContribution(SavingsContribution(goalId: goal.id, amountCents: -7_000, occurredAtEpochMs: 1_700_000_001_000))
+        }
+        #expect(store.snapshot.savingsGoals.first(where: { $0.id == goal.id })?.savedAmountCents == 6_000)
+
+        // Completing the goal flips status to .completed
+        let c2 = try store.addSavingsContribution(SavingsContribution(goalId: goal.id, amountCents: 4_000, occurredAtEpochMs: 1_700_000_002_000))
+        #expect(store.snapshot.savingsGoals.first(where: { $0.id == goal.id })?.status == .completed)
+
+        // Deleting the contribution that pushed it over target reverts status to .active
+        store.deleteSavingsContribution(id: c2.id)
+        let revertedGoal = store.snapshot.savingsGoals.first(where: { $0.id == goal.id })!
+        #expect(revertedGoal.savedAmountCents == 6_000)
+        #expect(revertedGoal.status == .active)
+
+        // Raising target on a completed goal via upsert reverts status to .active
+        _ = try store.addSavingsContribution(SavingsContribution(goalId: goal.id, amountCents: 4_000, occurredAtEpochMs: 1_700_000_003_000))
+        var completedGoal = store.snapshot.savingsGoals.first(where: { $0.id == goal.id })!
+        #expect(completedGoal.status == .completed)
+        completedGoal.targetAmountCents = 20_000
+        let updatedGoal = try store.upsertSavingsGoal(completedGoal)
+        #expect(updatedGoal.status == .active)
     }
 }
