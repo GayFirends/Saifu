@@ -53,7 +53,8 @@ object BalanceDeltaCalculator {
             .sumOf { it.amountCents }
         val remaining = originalExpense.amountCents - alreadyOffset
         if (newOffsetAmountCents > remaining) {
-            return "累计退款/报销金额不能超过原支出（剩余可退/可报销 ${com.saifu.domain.util.MoneyFormatter.formatCents(remaining.coerceAtLeast(0L))}）"
+            val formatted = CurrencyConverter.formatCents(remaining.coerceAtLeast(0L), originalExpense.currencyCode)
+            return "累计退款/报销金额不能超过原支出（剩余可退/可报销 $formatted）"
         }
         return null
     }

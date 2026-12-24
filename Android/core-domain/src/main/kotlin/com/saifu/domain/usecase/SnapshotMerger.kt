@@ -25,14 +25,14 @@ import com.saifu.domain.model.Transaction
  */
 object SnapshotMerger {
 
-    private val SHA256_FILENAME_REGEX = Regex("^([0-9a-fA-F]{64})(?:\\.[a-zA-Z0-9]+)?$")
+    private val SHA256_FILENAME_REGEX = Regex("^([0-9a-fA-F]{64})(?:\\.[a-zA-Z0-9]+){0,2}$")
 
     fun budgetSemanticKey(ledgerId: Long, yearMonth: String, categoryId: Long?): String {
         return "$ledgerId|$yearMonth|${categoryId ?: "TOTAL"}"
     }
 
     fun extractAttachmentHash(pathOrFileName: String): String? {
-        val base = pathOrFileName.substringAfterLast('/').substringAfterLast('\\').trim()
+        val base = normalizePortableAttachmentName(pathOrFileName)
         val match = SHA256_FILENAME_REGEX.matchEntire(base) ?: return null
         return match.groupValues[1].lowercase()
     }

@@ -48,9 +48,9 @@ public enum ExchangeRateParser {
 
         var apiRates: [String: Double] = [baseCode: 1.0]
         for (k, v) in ratesDict {
-            if let num = v as? NSNumber {
+            if let num = v as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
                 let d = num.doubleValue
-                if d > 0.0 {
+                if d.isFinite && d > 0.0 {
                     apiRates[k.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()] = d
                 }
             }
@@ -76,16 +76,21 @@ public enum ExchangeRateParser {
                     updatedAtEpochMs: nowEpochMs
                 )
             }
-            if let perBase = apiRates[code], perBase > 0.0 {
-                let rateToCny = (cnyPerBase / perBase * 1_000_000.0).rounded() / 1_000_000.0
-                updatedCount += 1
-                return CurrencyRate(
-                    currencyCode: code,
-                    displayName: existing.displayName,
-                    symbol: existing.symbol,
-                    rateToCny: rateToCny,
-                    updatedAtEpochMs: nowEpochMs
-                )
+            if let perBase = apiRates[code], perBase.isFinite && perBase > 0.0 {
+                let rawRate = cnyPerBase / perBase
+                if rawRate.isFinite && rawRate > 0.0 {
+                    let rateToCny = (rawRate * 1_000_000.0).rounded() / 1_000_000.0
+                    if rateToCny > 0.0 {
+                        updatedCount += 1
+                        return CurrencyRate(
+                            currencyCode: code,
+                            displayName: existing.displayName,
+                            symbol: existing.symbol,
+                            rateToCny: rateToCny,
+                            updatedAtEpochMs: nowEpochMs
+                        )
+                    }
+                }
             }
             return existing
         }

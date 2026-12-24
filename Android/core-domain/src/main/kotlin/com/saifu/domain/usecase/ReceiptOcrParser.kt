@@ -29,7 +29,7 @@ object ReceiptOcrParser {
         "(?<![\\d.])([-+]?)\\s*(?:HK\\$|US\\$|NT\\$|JP¥|S\\$|A\\$|C\\$|¥|￥|\\$|€|£|₩)?\\s*(\\d{1,6}(?:,\\d{3})*(?:\\.\\d{1,2}))(?![\\d.])"
     )
     private val LABELED_INT_MONEY_REGEX = Regex(
-        "(?:HK\\$|US\\$|NT\\$|JP¥|¥|￥|\\$|€|£|合计|实付|总计|应付|支付金额|付款金额|交易金额|消费金额|价税合计|Total|Amount)\\s*[:：]?\\s*(?:¥|￥|\\$|€|£)?\\s*(\\d{1,6}(?:,\\d{3})*(?:\\.\\d{1,2})?)\\s*(?:元|块)?",
+        "(?:HK\\$|US\\$|NT\\$|JP¥|¥|￥|\\$|€|£|₩|合计|实付|总计|应付|支付金额|付款金额|交易金额|消费金额|价税合计|Total|Amount)\\s*[:：]?\\s*(?:¥|￥|\\$|€|£|₩)?\\s*(\\d{1,6}(?:,\\d{3})*(?:\\.\\d{1,2})?)\\s*(?:元|块)?",
         RegexOption.IGNORE_CASE
     )
     private val DATETIME_FULL_REGEX = Regex(
@@ -131,8 +131,10 @@ object ReceiptOcrParser {
                 scoredCandidates.add(cents to score)
             }
 
-            // Also catch integer amounts next to explicit total/currency labels (e.g. "实付 35元" or "¥120")
-            if (hasTotalKeyword || line.contains("¥") || line.contains("￥") || line.contains("$")) {
+            // Also catch integer amounts next to explicit total/currency labels (e.g. "实付 35元" or "¥120" or "€45")
+            if (hasTotalKeyword || line.contains("¥") || line.contains("￥") || line.contains("$") ||
+                line.contains("€") || line.contains("£") || line.contains("₩")
+            ) {
                 for (m in LABELED_INT_MONEY_REGEX.findAll(line)) {
                     val numStr = m.groupValues[1].replace(",", "")
                     val yuan = numStr.toDoubleOrNull() ?: continue

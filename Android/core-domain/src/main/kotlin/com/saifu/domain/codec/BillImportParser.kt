@@ -85,7 +85,7 @@ object BillImportParser {
      * for the Custom CSV Column Mapping Template UI.
      */
     fun inspectCsvTable(rawText: String, maxSampleRows: Int = 6): CsvTablePreview {
-        val lines = normalizeLines(rawText)
+        val lines = splitCsvRecords(rawText)
         if (lines.isEmpty()) {
             return CsvTablePreview(0, emptyList(), emptyList(), 0)
         }
@@ -138,7 +138,7 @@ object BillImportParser {
         existingTransactions: List<Transaction>,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): BillParseResult {
-        val lines = normalizeLines(rawText)
+        val lines = splitCsvRecords(rawText)
         if (lines.all { it.isBlank() }) {
             return BillParseResult(BillImportSource.UNKNOWN, emptyList(), 0, 0, "文件内容为空")
         }
@@ -186,11 +186,11 @@ object BillImportParser {
                 break
             }
             // 4. Major Bank Statement CSV
-            val hasBankDate = cols.any { h -> BANK_DATE_HEADER_KEYWORDS.any { h.equals(it, ignoreCase = true) || h.contains(it) } }
+            val hasBankDate = cols.any { h -> BANK_DATE_HEADER_KEYWORDS.any { h.equals(it, ignoreCase = true) || h.contains(it, ignoreCase = true) } }
             val hasBankAmount = cols.any { h ->
-                BANK_DEBIT_HEADERS.any { h.equals(it, ignoreCase = true) || h.contains(it) } ||
-                    BANK_CREDIT_HEADERS.any { h.equals(it, ignoreCase = true) || h.contains(it) } ||
-                    BANK_SINGLE_AMOUNT_HEADERS.any { h.equals(it, ignoreCase = true) || h.contains(it) }
+                BANK_DEBIT_HEADERS.any { h.equals(it, ignoreCase = true) || h.contains(it, ignoreCase = true) } ||
+                    BANK_CREDIT_HEADERS.any { h.equals(it, ignoreCase = true) || h.contains(it, ignoreCase = true) } ||
+                    BANK_SINGLE_AMOUNT_HEADERS.any { h.equals(it, ignoreCase = true) || h.contains(it, ignoreCase = true) }
             }
             if (cols.size >= 3 && hasBankDate && hasBankAmount) {
                 headerIndex = i
@@ -253,7 +253,7 @@ object BillImportParser {
         existingTransactions: List<Transaction>,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): BillParseResult {
-        val lines = normalizeLines(rawText)
+        val lines = splitCsvRecords(rawText)
         if (lines.isEmpty()) {
             return BillParseResult(BillImportSource.CUSTOM_CSV, emptyList(), 0, 0, "文件内容为空")
         }
@@ -863,6 +863,44 @@ object BillImportParser {
             .split('\n')
     }
 
+    /**
+     * Splits CSV text into logical records while preserving newlines inside RFC 4180 quoted fields.
+     */
+    internal fun splitCsvRecords(rawText: String): List<String> {
+        val normalized = rawText
+            .removePrefix("\uFEFF")
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+        if (normalized.isEmpty()) return emptyList()
+
+        val records = mutableListOf<String>()
+        val sb = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < normalized.length) {
+            val ch = normalized[i]
+            when {
+                ch == '"' -> {
+                    sb.append(ch)
+                    if (inQuotes && i + 1 < normalized.length && normalized[i + 1] == '"') {
+                        sb.append('"')
+                        i++
+                    } else {
+                        inQuotes = !inQuotes
+                    }
+                }
+                ch == '\n' && !inQuotes -> {
+                    records.add(sb.toString())
+                    sb.clear()
+                }
+                else -> sb.append(ch)
+            }
+            i++
+        }
+        records.add(sb.toString())
+        return records
+    }
+
     private fun parseSignedAmountCents(raw: String): Long? {
         var text = raw.trim()
         if (text.isEmpty() || text == "-" || text == "--" || text == "/") return null
@@ -871,14 +909,16 @@ object BillImportParser {
             negative = true
             text = text.substring(1, text.length - 1).trim()
         }
+        for (token in listOf("HK$", "US$", "NT$", "AU$", "CA$", "JP¥", "CN¥", "S$", "A$", "C$")) {
+            text = text.replace(token, "", ignoreCase = true)
+        }
         text = text
             .replace("¥", "")
             .replace("￥", "")
             .replace("$", "")
             .replace("€", "")
             .replace("£", "")
-            .replace("HK$", "", ignoreCase = true)
-            .replace("US$", "", ignoreCase = true)
+            .replace("₩", "")
             .replace(",", "")
             .replace(" ", "")
         if (text.startsWith("-")) {
@@ -887,7 +927,7 @@ object BillImportParser {
         } else if (text.startsWith("+")) {
             text = text.drop(1)
         }
-        val value = text.toDoubleOrNull() ?: return null
+        val value = text.toDoubleOrNull()?.takeIf { it.isFinite() && abs(it) <= 1_000_000_000_000.0 } ?: return null
         val cents = (value * 100.0).roundToLong()
         if (cents == 0L) return null
         return if (negative) -cents else cents
@@ -933,22 +973,31 @@ object BillImportParser {
 
     private fun detectDocumentCurrency(headerSample: String, fallback: String): String {
         return when {
-            headerSample.contains("USD", ignoreCase = true) || headerSample.contains("美元") -> "USD"
-            headerSample.contains("HKD", ignoreCase = true) || headerSample.contains("港币") -> "HKD"
+            headerSample.contains("HKD", ignoreCase = true) || headerSample.contains("HK$", ignoreCase = true) || headerSample.contains("港币") || headerSample.contains("港元") -> "HKD"
+            headerSample.contains("TWD", ignoreCase = true) || headerSample.contains("NT$", ignoreCase = true) || headerSample.contains("新台币") -> "TWD"
+            headerSample.contains("SGD", ignoreCase = true) || headerSample.contains("S$", ignoreCase = true) || headerSample.contains("新加坡元") -> "SGD"
+            headerSample.contains("AUD", ignoreCase = true) || headerSample.contains("AU$", ignoreCase = true) || headerSample.contains("澳元") -> "AUD"
+            headerSample.contains("CAD", ignoreCase = true) || headerSample.contains("CA$", ignoreCase = true) || headerSample.contains("加元") -> "CAD"
+            headerSample.contains("USD", ignoreCase = true) || headerSample.contains("US$", ignoreCase = true) || headerSample.contains("美元") -> "USD"
             headerSample.contains("EUR", ignoreCase = true) || headerSample.contains("欧元") -> "EUR"
             headerSample.contains("GBP", ignoreCase = true) || headerSample.contains("英镑") -> "GBP"
-            headerSample.contains("JPY", ignoreCase = true) || headerSample.contains("日元") -> "JPY"
+            headerSample.contains("JPY", ignoreCase = true) || headerSample.contains("JP¥", ignoreCase = true) || headerSample.contains("日元") -> "JPY"
             else -> fallback
         }
     }
 
     private fun detectLineCurrency(line: String, fallback: String): String {
         return when {
-            line.contains("USD", ignoreCase = true) || line.contains("$") -> "USD"
-            line.contains("HKD", ignoreCase = true) || line.contains("HK$") -> "HKD"
+            line.contains("HKD", ignoreCase = true) || line.contains("HK$", ignoreCase = true) -> "HKD"
+            line.contains("TWD", ignoreCase = true) || line.contains("NT$", ignoreCase = true) -> "TWD"
+            line.contains("SGD", ignoreCase = true) || line.contains("S$", ignoreCase = true) -> "SGD"
+            line.contains("AUD", ignoreCase = true) || line.contains("AU$", ignoreCase = true) || line.contains("A$", ignoreCase = true) -> "AUD"
+            line.contains("CAD", ignoreCase = true) || line.contains("CA$", ignoreCase = true) || line.contains("C$", ignoreCase = true) -> "CAD"
+            line.contains("JPY", ignoreCase = true) || line.contains("JP¥", ignoreCase = true) -> "JPY"
+            line.contains("USD", ignoreCase = true) || line.contains("US$", ignoreCase = true) || line.contains("$") -> "USD"
             line.contains("EUR", ignoreCase = true) || line.contains("€") -> "EUR"
             line.contains("GBP", ignoreCase = true) || line.contains("£") -> "GBP"
-            line.contains("JPY", ignoreCase = true) -> "JPY"
+            line.contains("KRW", ignoreCase = true) || line.contains("₩") -> "KRW"
             line.contains("CNY", ignoreCase = true) || line.contains("RMB", ignoreCase = true) || line.contains("人民币") -> "CNY"
             else -> fallback
         }
@@ -972,10 +1021,10 @@ object BillImportParser {
                 "餐饮" to listOf("餐饮", "美食", "美团", "饿了么", "星巴克", "starbucks", "瑞幸", "肯德基", "麦当劳", "咖啡", "coffee", "奶茶", "拉面", "食堂", "便利店", "restaurants", "food & drink", "dining", "cafe", "bakery"),
                 "交通" to listOf("交通", "出行", "地铁", "公交", "滴滴", "高德", "打车", "铁路", "12306", "停车", "加油", "高速", "航空", "transportation", "travel", "uber", "lyft", "gas", "airline", "transit"),
                 "购物" to listOf("购物", "日用", "淘宝", "天猫", "京东", "拼多多", "超市", "盒马", "山姆", "屈臣氏", "百货", "shopping", "grocery", "groceries", "amazon", "apple", "target", "walmart", "costco", "merchandise"),
-                "居住" to listOf("住房", "房租", "物业", "水电", "燃气", "宽带", "话费", "充值", "通讯", "utilities", "home", "rent", "hotel"),
+                "住房" to listOf("住房", "居住", "房租", "物业", "水电", "燃气", "宽带", "话费", "充值", "通讯", "utilities", "home", "rent", "hotel"),
                 "娱乐" to listOf("娱乐", "电影", "游戏", "会员", "视频", "音乐", "steam", "网易云", "腾讯视频", "entertainment", "netflix", "spotify", "app store"),
                 "医疗" to listOf("医疗", "医院", "药房", "大药房", "体检", "挂号", "诊所", "health", "medical", "pharmacy"),
-                "教育" to listOf("教育", "学习", "培训", "书店", "课程", "考试", "education", "books")
+                "学习" to listOf("教育", "学习", "培训", "书店", "课程", "考试", "education", "books")
             )
         } else {
             listOf(

@@ -18,31 +18,34 @@ public enum InstallmentCalculator {
     /// Exact integer-cent principal for 1-indexed `periodNumber`.
     /// Period 1 absorbs any remainder so sum(1...totalPeriods) == totalPrincipalCents.
     public static func periodPrincipalCents(plan: InstallmentPlan, periodNumber: Int) -> Int64 {
-        guard (1...plan.totalPeriods).contains(periodNumber) else { return 0 }
+        guard plan.totalPeriods > 0, periodNumber >= 1, periodNumber <= plan.totalPeriods else { return 0 }
         let base = plan.totalPrincipalCents / Int64(plan.totalPeriods)
         let remainder = plan.totalPrincipalCents % Int64(plan.totalPeriods)
         return periodNumber == 1 ? base + remainder : base
     }
 
     public static func periodTotalCents(plan: InstallmentPlan, periodNumber: Int) -> Int64 {
-        periodPrincipalCents(plan: plan, periodNumber: periodNumber) + plan.feePerPeriodCents
+        guard plan.totalPeriods > 0, periodNumber >= 1, periodNumber <= plan.totalPeriods else { return 0 }
+        return periodPrincipalCents(plan: plan, periodNumber: periodNumber) + plan.feePerPeriodCents
     }
 
     public static func nextPeriodNumber(plan: InstallmentPlan) -> Int? {
-        guard plan.status == .active else { return nil }
-        let next = plan.completedPeriods + 1
+        guard plan.status == .active, plan.totalPeriods > 0 else { return nil }
+        let next = max(plan.completedPeriods, 0) + 1
         return next <= plan.totalPeriods ? next : nil
     }
 
     public static func remainingPeriods(plan: InstallmentPlan) -> Int {
-        guard plan.status == .active else { return 0 }
-        return max(plan.totalPeriods - plan.completedPeriods, 0)
+        guard plan.status == .active, plan.totalPeriods > 0 else { return 0 }
+        return max(plan.totalPeriods - max(plan.completedPeriods, 0), 0)
     }
 
     public static func remainingPrincipalCents(plan: InstallmentPlan) -> Int64 {
-        guard plan.status == .active, plan.completedPeriods < plan.totalPeriods else { return 0 }
+        guard plan.status == .active, plan.totalPeriods > 0 else { return 0 }
+        let start = max(plan.completedPeriods, 0) + 1
+        guard start <= plan.totalPeriods else { return 0 }
         var sum: Int64 = 0
-        for p in (plan.completedPeriods + 1)...plan.totalPeriods {
+        for p in start...plan.totalPeriods {
             sum += periodPrincipalCents(plan: plan, periodNumber: p)
         }
         return sum
@@ -60,12 +63,35 @@ public enum InstallmentCalculator {
     }
 
     public static func summarize(_ plans: [InstallmentPlan]) -> InstallmentSummary {
+        summarize(
+            plans,
+            accountsById: [:],
+            rates: [:],
+            baseCurrencyCode: CurrencyConverter.defaultCurrency
+        )
+    }
+
+    public static func summarize(
+        _ plans: [InstallmentPlan],
+        accountsById: [Int64: Account],
+        rates: [String: CurrencyRate] = [:],
+        baseCurrencyCode: String = CurrencyConverter.defaultCurrency
+    ) -> InstallmentSummary {
         let active = plans.filter { $0.status == .active && remainingPeriods(plan: $0) > 0 }
-        let remPrincipal = active.reduce(Int64(0)) { $0 + remainingPrincipalCents(plan: $1) }
-        let remTotal = active.reduce(Int64(0)) { $0 + remainingTotalWithFeesCents(plan: $1) }
+        func convertForPlan(_ plan: InstallmentPlan, _ amountCents: Int64) -> Int64 {
+            let fromCurrency = accountsById[plan.accountId]?.currencyCode ?? baseCurrencyCode
+            return CurrencyConverter.convertCents(
+                amountCents: amountCents,
+                fromCurrency: fromCurrency,
+                toCurrency: baseCurrencyCode,
+                rates: rates
+            )
+        }
+        let remPrincipal = active.reduce(Int64(0)) { $0 + convertForPlan($1, remainingPrincipalCents(plan: $1)) }
+        let remTotal = active.reduce(Int64(0)) { $0 + convertForPlan($1, remainingTotalWithFeesCents(plan: $1)) }
         let nextSum = active.reduce(Int64(0)) { acc, plan in
             guard let p = nextPeriodNumber(plan: plan) else { return acc }
-            return acc + periodTotalCents(plan: plan, periodNumber: p)
+            return acc + convertForPlan(plan, periodTotalCents(plan: plan, periodNumber: p))
         }
         return InstallmentSummary(
             activePlanCount: active.count,

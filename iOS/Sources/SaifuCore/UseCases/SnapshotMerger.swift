@@ -13,24 +13,24 @@ public enum SnapshotMerger {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
         let afterSlash = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
-        return afterSlash.split(separator: "\\").last.map(String.init) ?? afterSlash
+        return (afterSlash.split(separator: "\\").last.map(String.init) ?? afterSlash)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static func extractAttachmentHash(_ pathOrFileName: String) -> String? {
         let base = normalizePortableAttachmentName(pathOrFileName)
-        let stem: String
-        if let dotIdx = base.firstIndex(of: ".") {
-            stem = String(base[..<dotIdx])
-            let ext = String(base[base.index(after: dotIdx)...])
-            guard !ext.isEmpty, ext.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) }) else {
-                return nil
-            }
-        } else {
-            stem = base
-        }
+        let parts = base.split(separator: ".", omittingEmptySubsequences: false)
+        guard !parts.isEmpty, parts.count <= 3 else { return nil }
+        let stem = String(parts[0])
         guard stem.count == 64 else { return nil }
         let hexChars = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
         guard stem.unicodeScalars.allSatisfy({ hexChars.contains($0) }) else { return nil }
+        let asciiAlnum = CharacterSet(charactersIn: "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        for extPart in parts.dropFirst() {
+            guard !extPart.isEmpty, extPart.unicodeScalars.allSatisfy({ asciiAlnum.contains($0) }) else {
+                return nil
+            }
+        }
         return stem.lowercased()
     }
 

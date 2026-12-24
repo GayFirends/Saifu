@@ -1735,4 +1735,149 @@ struct SaifuCoreTests {
         let updatedGoal = try store.upsertSavingsGoal(completedGoal)
         #expect(updatedGoal.status == .active)
     }
+
+    // MARK: - Step 1 Domain Medium Fixes & Cross-Platform Parity Tests
+
+    @Test("Step 1 M1-M2 BillImportParser & QuickBookkeepingParser handle HK$, NaN, multiline CSV, DST noon, and DefaultSeedData categories")
+    func testStep1BillImportAndQuickBookkeepingParity() {
+        let categories = DefaultSeedData.defaultCategories()
+        let accounts = DefaultSeedData.defaultAccounts(nowEpochMs: 0)
+        let tz = TimeZone(identifier: "America/New_York")!
+
+        let bankCsv = """
+        transaction date,description,amount,currency
+        2026-03-08,"Pacific Coffee
+        Central Branch","-HK$120.50",HKD
+        2026-03-09,"Corrupt NaN Row","NaN",USD
+        2026-03-10,"Corrupt Inf Row","Infinity",USD
+        """
+        let res = BillImportParser.parseCsv(rawText: bankCsv, categories: categories, existingTransactions: [], timeZone: tz)
+        #expect(res.errorMessage == nil)
+        #expect(res.items.count == 1)
+        #expect(res.skippedCount == 2)
+        #expect(res.items[0].amountCents == 12_050)
+        #expect(res.items[0].currencyCode == "HKD")
+        // 2026-03-08 is US DST spring-forward day; date-only anchor must still be local 12:00 noon
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let parsedDate = Date(timeIntervalSince1970: Double(res.items[0].occurredAtEpochMs) / 1000.0)
+        #expect(cal.component(.hour, from: parsedDate) == 12)
+        #expect(cal.component(.minute, from: parsedDate) == 0)
+
+        let pdfText = """
+        HSBC Hong Kong Statement
+        2026-04-05 香港宽带月费 -HK$288.00
+        """
+        let pdfRes = BillImportParser.parseBankPdfText(rawText: pdfText, categories: categories, existingTransactions: [], timeZone: tz)
+        #expect(pdfRes.items.count == 1)
+        #expect(pdfRes.items[0].currencyCode == "HKD")
+        #expect(pdfRes.items[0].amountCents == 28_800)
+        #expect(pdfRes.items[0].suggestedCategoryName == "住房")
+
+        let rentParsed = QuickBookkeepingParser.parseQuickPhrase(phrase: "房租 3200", categories: categories, accounts: accounts)
+        #expect(rentParsed?.suggestedCategoryName == "住房")
+        let studyParsed = QuickBookkeepingParser.parseQuickPhrase(phrase: "买书 88", categories: categories, accounts: accounts)
+        #expect(studyParsed?.suggestedCategoryName == "学习")
+    }
+
+    @Test("Step 1 M3-M8 Installment safety & FX summary, Refund currency, FX bool rejection, OCR bounds, negative rounding, and attachment hash parity")
+    func testStep1DomainParitySuite() throws {
+        // M3: InstallmentCalculator corrupt bounds & FX-aware summarize
+        let corruptZero = InstallmentPlan(
+            id: 1, name: "Corrupt0", accountId: 1, categoryId: 1,
+            totalPrincipalCents: 10_000, totalPeriods: 0, completedPeriods: 0,
+            feePerPeriodCents: 100, startDateIso: "bad", nextDueDateIso: "bad", status: .active
+        )
+        let corruptNeg = InstallmentPlan(
+            id: 2, name: "CorruptNeg", accountId: 1, categoryId: 1,
+            totalPrincipalCents: 10_000, totalPeriods: 3, completedPeriods: -2,
+            feePerPeriodCents: 0, startDateIso: "2026-04-01", nextDueDateIso: "2026-04-01", status: .active
+        )
+        #expect(InstallmentCalculator.periodPrincipalCents(plan: corruptZero, periodNumber: 1) == 0)
+        #expect(InstallmentCalculator.remainingPrincipalCents(plan: corruptZero) == 0)
+        #expect(InstallmentCalculator.nextPeriodNumber(plan: corruptZero) == nil)
+        #expect(InstallmentCalculator.remainingPrincipalCents(plan: corruptNeg) == 10_000)
+        #expect(InstallmentCalculator.nextPeriodNumber(plan: corruptNeg) == 1)
+
+        let accountsById: [Int64: Account] = [
+            1: Account(id: 1, name: "人民币卡", type: .creditCard, currencyCode: "CNY"),
+            2: Account(id: 2, name: "美元卡", type: .creditCard, currencyCode: "USD")
+        ]
+        let usdRates: [String: CurrencyRate] = [
+            "USD": CurrencyRate(currencyCode: "USD", displayName: "美元", symbol: "$", rateToCny: 7.20)
+        ]
+        let cnyPlan = InstallmentPlan(
+            id: 10, name: "CNY Plan", accountId: 1, categoryId: 1,
+            totalPrincipalCents: 60_000, totalPeriods: 6, completedPeriods: 0,
+            feePerPeriodCents: 0, startDateIso: "2026-04-01", nextDueDateIso: "2026-04-01"
+        )
+        let usdPlan = InstallmentPlan(
+            id: 11, name: "USD Plan", accountId: 2, categoryId: 1,
+            totalPrincipalCents: 10_000, totalPeriods: 2, completedPeriods: 0,
+            feePerPeriodCents: 0, startDateIso: "2026-04-01", nextDueDateIso: "2026-04-01"
+        )
+        let fxSummary = InstallmentCalculator.summarize(
+            [cnyPlan, usdPlan],
+            accountsById: accountsById,
+            rates: usdRates,
+            baseCurrencyCode: "CNY"
+        )
+        #expect(fxSummary.activePlanCount == 2)
+        #expect(fxSummary.remainingPrincipalCents == 132_000)
+        #expect(fxSummary.nextPeriodTotalCents == 46_000)
+
+        // M4: BalanceDeltaCalculator validateRefundOffset formats currency properly
+        let usdExp = Transaction(
+            id: 10, type: .expense, amountCents: 5_000, currencyCode: "USD",
+            categoryId: 1, accountId: 1, occurredAtEpochMs: 1_700_000_000_000
+        )
+        let refundErr = BalanceDeltaCalculator.validateRefundOffset(
+            originalExpense: usdExp, existingOffsets: [], newOffsetAmountCents: 6_000
+        )
+        #expect(refundErr?.contains("$50.00") == true)
+
+        // M5: ExchangeRateParser rejects JSON booleans
+        let existingRates = CurrencyConverter.defaultCurrencies()
+        let fxJson = """
+        {"result":"success","base_code":"CNY","rates":{"CNY":1,"USD":0.14,"JPY":true,"EUR":false}}
+        """
+        let fxRes = try ExchangeRateParser.parseAndMerge(rawJson: fxJson, existingRates: existingRates, providerName: "test", nowEpochMs: 1000)
+        #expect(fxRes.updatedCount == 1)
+        let jpyRate = fxRes.mergedRates.first(where: { $0.currencyCode == "JPY" })!
+        #expect(abs(jpyRate.rateToCny - 0.048) < 0.0001)
+
+        // M6: ReceiptOcrParser handles € / £ integer totals and rejects invalid 25:99 rollover
+        let cats = DefaultSeedData.defaultCategories()
+        let accs = DefaultSeedData.defaultAccounts(nowEpochMs: 0)
+        let eurText = "Boulangerie Paris\n€45\n2026-04-01 25:99"
+        let eurOcr = ReceiptOcrParser.parse(rawText: eurText, categories: cats, accounts: accs, timeZone: TimeZone(secondsFromGMT: 0)!)
+        #expect(eurOcr?.parsed.amountCents == 4_500)
+        #expect(eurOcr?.parsed.currencyCode == "EUR")
+        // Invalid 25:99 falls back to date-only 12:00 UTC instead of rolling over to next day
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        if let ts = eurOcr?.occurredAtEpochMs {
+            let dt = Date(timeIntervalSince1970: Double(ts) / 1000.0)
+            #expect(utcCal.component(.day, from: dt) == 1)
+            #expect(utcCal.component(.hour, from: dt) == 12)
+        } else {
+            Issue.record("Expected date-only fallback timestamp")
+        }
+
+        // M7: CurrencyConverter symmetric half-away-from-zero rounding
+        let halfRates: [String: CurrencyRate] = [
+            "USD": CurrencyRate(currencyCode: "USD", displayName: "美元", symbol: "$", rateToCny: 1.5)
+        ]
+        #expect(CurrencyConverter.convertCents(amountCents: 5, fromCurrency: "USD", toCurrency: "CNY", rates: halfRates) == 8)
+        #expect(CurrencyConverter.convertCents(amountCents: -5, fromCurrency: "USD", toCurrency: "CNY", rates: halfRates) == -8)
+
+        // M8: SnapshotMerger extractAttachmentHash parity
+        let h = String(repeating: "a", count: 64)
+        #expect(SnapshotMerger.extractAttachmentHash("\(h).jpg") == h)
+        #expect(SnapshotMerger.extractAttachmentHash("\(h).jpg.enc") == h)
+        #expect(SnapshotMerger.extractAttachmentHash("/var/mobile/attachments/\(h).jpg/") == h)
+        #expect(SnapshotMerger.extractAttachmentHash("\(h).中文") == nil)
+        #expect(SnapshotMerger.extractAttachmentHash("\(h).") == nil)
+        #expect(SnapshotMerger.extractAttachmentHash("\(h).a.b.c") == nil)
+    }
 }

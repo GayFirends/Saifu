@@ -45,7 +45,8 @@ public enum BalanceDeltaCalculator {
             .reduce(Int64(0)) { $0 + $1.amountCents }
         let remaining = originalExpense.amountCents - alreadyOffset
         if newOffsetAmountCents > remaining {
-            return "累计退款/报销金额不能超过原支出（剩余可退/可报销 \(MoneyFormatter.formatCents(max(remaining, 0)))）"
+            let formatted = CurrencyConverter.formatCents(max(remaining, 0), currencyCode: originalExpense.currencyCode)
+            return "累计退款/报销金额不能超过原支出（剩余可退/可报销 \(formatted)）"
         }
         return nil
     }

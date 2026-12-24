@@ -52,7 +52,7 @@ object ExchangeRateParser {
         apiRates[baseCode] = 1.0
         for ((k, v) in ratesObj) {
             val num = v.jsonPrimitive.doubleOrNull
-            if (num != null && num > 0.0) {
+            if (num != null && num.isFinite() && num > 0.0) {
                 apiRates[k.trim().uppercase()] = num
             }
         }
@@ -74,18 +74,22 @@ object ExchangeRateParser {
                 existing.copy(currencyCode = code, rateToCny = 1.0, updatedAtEpochMs = nowEpochMs)
             } else {
                 val perBase = apiRates[code]
-                if (perBase != null && perBase > 0.0) {
+                if (perBase != null && perBase.isFinite() && perBase > 0.0) {
                     // 1 unit of code = (cnyPerBase / perBase) CNY
-                    val rateToCny = roundTo6Decimals(cnyPerBase / perBase)
-                    updatedCount++
-                    existing.copy(
-                        currencyCode = code,
-                        rateToCny = rateToCny,
-                        updatedAtEpochMs = nowEpochMs
-                    )
-                } else {
-                    existing
+                    val rawRate = cnyPerBase / perBase
+                    if (rawRate.isFinite() && rawRate > 0.0) {
+                        val rateToCny = roundTo6Decimals(rawRate)
+                        if (rateToCny > 0.0) {
+                            updatedCount++
+                            return@map existing.copy(
+                                currencyCode = code,
+                                rateToCny = rateToCny,
+                                updatedAtEpochMs = nowEpochMs
+                            )
+                        }
+                    }
                 }
+                existing
             }
         }
 

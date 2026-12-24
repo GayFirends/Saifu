@@ -45,7 +45,10 @@ object CurrencyConverter {
         val fromToCny = rateToCny(from, rates)
         val toToCny = rateToCny(to, rates)
         if (toToCny <= 0.0) return amountCents
-        return (amountCents.toDouble() * fromToCny / toToCny).roundToLong()
+        val raw = amountCents.toDouble() * fromToCny / toToCny
+        if (!raw.isFinite()) return amountCents
+        val magnitude = abs(raw).roundToLong()
+        return if (raw < 0.0) -magnitude else magnitude
     }
 
     fun symbolFor(currencyCode: String, rates: Map<String, CurrencyRate> = emptyMap()): String {

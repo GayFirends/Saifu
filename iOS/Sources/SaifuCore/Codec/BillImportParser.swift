@@ -65,7 +65,7 @@ public enum BillImportParser {
     }
 
     public static func inspectCsvTable(rawText: String, maxSampleRows: Int = 6) -> CsvTablePreview {
-        let lines = normalizeLines(rawText)
+        let lines = splitCsvRecords(rawText)
         guard !lines.isEmpty else {
             return CsvTablePreview(headerRowIndex: 0, headers: [], sampleRows: [], totalDataRows: 0)
         }
@@ -123,7 +123,7 @@ public enum BillImportParser {
         existingTransactions: [Transaction],
         timeZone: TimeZone = .current
     ) -> BillParseResult {
-        let lines = normalizeLines(rawText)
+        let lines = splitCsvRecords(rawText)
         if lines.allSatisfy({ $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             return BillParseResult(source: .unknown, items: [], skippedCount: 0, duplicateCount: 0, errorMessage: "文件内容为空")
         }
@@ -249,7 +249,7 @@ public enum BillImportParser {
         existingTransactions: [Transaction],
         timeZone: TimeZone = .current
     ) -> BillParseResult {
-        let lines = normalizeLines(rawText)
+        let lines = splitCsvRecords(rawText)
         guard !lines.isEmpty else {
             return BillParseResult(source: .customCsv, items: [], skippedCount: 0, duplicateCount: 0, errorMessage: "文件内容为空")
         }
@@ -834,6 +834,42 @@ public enum BillImportParser {
             .components(separatedBy: "\n")
     }
 
+    /// Splits CSV text into logical records while preserving newlines inside RFC 4180 quoted fields.
+    public static func splitCsvRecords(_ rawText: String) -> [String] {
+        var cleaned = rawText
+        if cleaned.hasPrefix("\u{FEFF}") { cleaned.removeFirst() }
+        let normalized = cleaned
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        guard !normalized.isEmpty else { return [] }
+
+        var records: [String] = []
+        var current = ""
+        var inQuotes = false
+        let chars = Array(normalized)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "\"" {
+                current.append(ch)
+                if inQuotes && i + 1 < chars.count && chars[i + 1] == "\"" {
+                    current.append("\"")
+                    i += 1
+                } else {
+                    inQuotes.toggle()
+                }
+            } else if ch == "\n" && !inQuotes {
+                records.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+            i += 1
+        }
+        records.append(current)
+        return records
+    }
+
     private static func makeFormatters(_ formats: [String], timeZone: TimeZone) -> [DateFormatter] {
         formats.map { fmt in
             let df = DateFormatter()
@@ -858,7 +894,16 @@ public enum BillImportParser {
         }
         for df in dFormatters {
             if let date = df.date(from: text) {
-                // Anchor date-only bills at 12:00 local noon to match Android
+                // Anchor date-only bills at 12:00 local noon via Calendar (DST-safe, matching Android)
+                var cal = Calendar(identifier: .gregorian)
+                cal.timeZone = df.timeZone ?? .current
+                var comps = cal.dateComponents([.year, .month, .day], from: date)
+                comps.hour = 12
+                comps.minute = 0
+                comps.second = 0
+                if let noon = cal.date(from: comps) {
+                    return Int64(noon.timeIntervalSince1970 * 1000)
+                }
                 return Int64((date.timeIntervalSince1970 + 12 * 3600) * 1000)
             }
         }
@@ -873,7 +918,10 @@ public enum BillImportParser {
             negative = true
             text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        for token in ["HK$", "US$", "hk$", "us$", "¥", "￥", "$", "€", "£", ",", " "] {
+        for token in ["HK$", "US$", "NT$", "AU$", "CA$", "JP¥", "CN¥", "S$", "A$", "C$"] {
+            text = text.replacingOccurrences(of: token, with: "", options: .caseInsensitive)
+        }
+        for token in ["¥", "￥", "$", "€", "£", "₩", ",", " "] {
             text = text.replacingOccurrences(of: token, with: "")
         }
         if text.hasPrefix("-") {
@@ -882,7 +930,7 @@ public enum BillImportParser {
         } else if text.hasPrefix("+") {
             text.removeFirst()
         }
-        guard let value = Double(text) else { return nil }
+        guard let value = Double(text), value.isFinite, abs(value) <= 1_000_000_000_000.0 else { return nil }
         let cents = Int64((value * 100.0).rounded())
         guard cents != 0 else { return nil }
         return negative ? -cents : cents
@@ -907,20 +955,29 @@ public enum BillImportParser {
     }
 
     private static func detectDocumentCurrency(_ headerSample: String, fallback: String) -> String {
-        if headerSample.localizedCaseInsensitiveContains("USD") || headerSample.contains("美元") { return "USD" }
-        if headerSample.localizedCaseInsensitiveContains("HKD") || headerSample.contains("港币") { return "HKD" }
+        if headerSample.localizedCaseInsensitiveContains("HKD") || headerSample.localizedCaseInsensitiveContains("HK$") || headerSample.contains("港币") || headerSample.contains("港元") { return "HKD" }
+        if headerSample.localizedCaseInsensitiveContains("TWD") || headerSample.localizedCaseInsensitiveContains("NT$") || headerSample.contains("新台币") { return "TWD" }
+        if headerSample.localizedCaseInsensitiveContains("SGD") || headerSample.localizedCaseInsensitiveContains("S$") || headerSample.contains("新加坡元") { return "SGD" }
+        if headerSample.localizedCaseInsensitiveContains("AUD") || headerSample.localizedCaseInsensitiveContains("AU$") || headerSample.contains("澳元") { return "AUD" }
+        if headerSample.localizedCaseInsensitiveContains("CAD") || headerSample.localizedCaseInsensitiveContains("CA$") || headerSample.contains("加元") { return "CAD" }
+        if headerSample.localizedCaseInsensitiveContains("USD") || headerSample.localizedCaseInsensitiveContains("US$") || headerSample.contains("美元") { return "USD" }
         if headerSample.localizedCaseInsensitiveContains("EUR") || headerSample.contains("欧元") { return "EUR" }
         if headerSample.localizedCaseInsensitiveContains("GBP") || headerSample.contains("英镑") { return "GBP" }
-        if headerSample.localizedCaseInsensitiveContains("JPY") || headerSample.contains("日元") { return "JPY" }
+        if headerSample.localizedCaseInsensitiveContains("JPY") || headerSample.localizedCaseInsensitiveContains("JP¥") || headerSample.contains("日元") { return "JPY" }
         return fallback
     }
 
     private static func detectLineCurrency(_ line: String, fallback: String) -> String {
-        if line.localizedCaseInsensitiveContains("USD") || line.contains("$") { return "USD" }
-        if line.localizedCaseInsensitiveContains("HKD") || line.contains("HK$") { return "HKD" }
+        if line.localizedCaseInsensitiveContains("HKD") || line.localizedCaseInsensitiveContains("HK$") { return "HKD" }
+        if line.localizedCaseInsensitiveContains("TWD") || line.localizedCaseInsensitiveContains("NT$") { return "TWD" }
+        if line.localizedCaseInsensitiveContains("SGD") || line.localizedCaseInsensitiveContains("S$") { return "SGD" }
+        if line.localizedCaseInsensitiveContains("AUD") || line.localizedCaseInsensitiveContains("AU$") || line.localizedCaseInsensitiveContains("A$") { return "AUD" }
+        if line.localizedCaseInsensitiveContains("CAD") || line.localizedCaseInsensitiveContains("CA$") || line.localizedCaseInsensitiveContains("C$") { return "CAD" }
+        if line.localizedCaseInsensitiveContains("JPY") || line.localizedCaseInsensitiveContains("JP¥") { return "JPY" }
+        if line.localizedCaseInsensitiveContains("USD") || line.localizedCaseInsensitiveContains("US$") || line.contains("$") { return "USD" }
         if line.localizedCaseInsensitiveContains("EUR") || line.contains("€") { return "EUR" }
         if line.localizedCaseInsensitiveContains("GBP") || line.contains("£") { return "GBP" }
-        if line.localizedCaseInsensitiveContains("JPY") { return "JPY" }
+        if line.localizedCaseInsensitiveContains("KRW") || line.contains("₩") { return "KRW" }
         if line.localizedCaseInsensitiveContains("CNY") || line.localizedCaseInsensitiveContains("RMB") || line.contains("人民币") { return "CNY" }
         return fallback
     }

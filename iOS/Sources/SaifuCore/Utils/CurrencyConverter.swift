@@ -51,7 +51,8 @@ public enum CurrencyConverter {
         let toRate = rateToCny(currencyCode: to, rates: rates)
         guard toRate > 0 else { return amountCents }
         let converted = Double(amountCents) * fromRate / toRate
-        return Int64(converted.rounded())
+        guard converted.isFinite else { return amountCents }
+        return Int64(converted.rounded(.toNearestOrAwayFromZero))
     }
 
     public static func formatCents(

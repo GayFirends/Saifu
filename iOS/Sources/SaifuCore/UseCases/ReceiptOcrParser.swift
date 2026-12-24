@@ -11,7 +11,7 @@ public enum ReceiptOcrParser {
     private static let moneyTokenPattern =
         "(?<![\\d.])([-+]?)\\s*(?:HK\\$|US\\$|NT\\$|JP¥|S\\$|A\\$|C\\$|¥|￥|\\$|€|£|₩)?\\s*(\\d{1,6}(?:,\\d{3})*(?:\\.\\d{1,2}))(?![\\d.])"
     private static let labeledIntMoneyPattern =
-        "(?:HK\\$|US\\$|NT\\$|JP¥|¥|￥|\\$|€|£|合计|实付|总计|应付|支付金额|付款金额|交易金额|消费金额|价税合计|Total|Amount)\\s*[:：]?\\s*(?:¥|￥|\\$|€|£)?\\s*(\\d{1,6}(?:,\\d{3})*(?:\\.\\d{1,2})?)\\s*(?:元|块)?"
+        "(?:HK\\$|US\\$|NT\\$|JP¥|¥|￥|\\$|€|£|₩|合计|实付|总计|应付|支付金额|付款金额|交易金额|消费金额|价税合计|Total|Amount)\\s*[:：]?\\s*(?:¥|￥|\\$|€|£|₩)?\\s*(\\d{1,6}(?:,\\d{3})*(?:\\.\\d{1,2})?)\\s*(?:元|块)?"
     private static let dateTimeFullPattern =
         "(20\\d{2})[-/.年](\\d{1,2})[-/.月](\\d{1,2})日?\\s+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?"
     private static let dateOnlyPattern =
@@ -123,7 +123,8 @@ public enum ReceiptOcrParser {
                 }
             }
 
-            if hasTotalKeyword || line.contains("¥") || line.contains("￥") || line.contains("$"),
+            if hasTotalKeyword || line.contains("¥") || line.contains("￥") || line.contains("$") ||
+                line.contains("€") || line.contains("£") || line.contains("₩"),
                let labeledIntRegex {
                 let matches = labeledIntRegex.matches(in: line, options: [], range: NSRange(line.startIndex..., in: line))
                 for m in matches {
@@ -313,13 +314,18 @@ public enum ReceiptOcrParser {
             } else {
                 s = 0
             }
-            var comps = DateComponents()
-            comps.year = y; comps.month = mo; comps.day = d
-            comps.hour = h; comps.minute = mi; comps.second = s
-            if let date = calendar.date(from: comps),
-               calendar.component(.month, from: date) == mo,
-               calendar.component(.day, from: date) == d {
-                return Int64(date.timeIntervalSince1970 * 1000)
+            if (1...12).contains(mo), (1...31).contains(d), (0...23).contains(h), (0...59).contains(mi), (0...59).contains(s) {
+                var comps = DateComponents()
+                comps.year = y; comps.month = mo; comps.day = d
+                comps.hour = h; comps.minute = mi; comps.second = s
+                if let date = calendar.date(from: comps),
+                   calendar.component(.year, from: date) == y,
+                   calendar.component(.month, from: date) == mo,
+                   calendar.component(.day, from: date) == d,
+                   calendar.component(.minute, from: date) == mi,
+                   calendar.component(.second, from: date) == s {
+                    return Int64(date.timeIntervalSince1970 * 1000)
+                }
             }
         }
 
