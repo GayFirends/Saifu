@@ -25,6 +25,7 @@ struct AccountsView: View {
     }
 
     var body: some View {
+        let s = appState.strings
         NavigationStack {
             List {
                 // Restrained Apple Finance Net Worth Overview
@@ -32,7 +33,7 @@ struct AccountsView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text("净资产")
+                                Text(s.netWorth)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Text(appState.baseCurrencyCode)
@@ -51,7 +52,7 @@ struct AccountsView: View {
 
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("总资产")
+                                Text(s.totalAssets)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Text(appState.formatBaseCents(netWorth.totalAssetsCents))
@@ -60,7 +61,7 @@ struct AccountsView: View {
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 3) {
-                                Text("总负债")
+                                Text(s.totalLiabilities)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Text(appState.formatBaseCents(netWorth.totalLiabilitiesCents))
@@ -73,7 +74,7 @@ struct AccountsView: View {
                 }
 
                 if !assetAccounts.isEmpty {
-                    Section("资金账户") {
+                    Section(s.cashAccountsSection) {
                         ForEach(assetAccounts) { acc in
                             accountRow(acc)
                         }
@@ -81,14 +82,14 @@ struct AccountsView: View {
                 }
 
                 if !creditCardStatuses.isEmpty {
-                    Section("信用卡与额度") {
+                    Section(s.creditCardsSection) {
                         ForEach(creditCardStatuses) { status in
                             creditCardRow(status)
                         }
                     }
                 }
 
-                Section(appState.strings.savingsGoalsTitle) {
+                Section(s.savingsGoalsTitle) {
                     NavigationLink {
                         SavingsGoalsView()
                     } label: {
@@ -102,14 +103,14 @@ struct AccountsView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(appState.strings.savingsGoalsTitle)
+                                    Text(s.savingsGoalsTitle)
                                         .font(.body.weight(.medium))
                                     if goalsSummary.activeGoalCount > 0 {
-                                        Text("\(goalsSummary.activeGoalCount) 个进行中 · 已存 \(appState.formatBaseCents(goalsSummary.totalSavedCents)) / \(appState.formatBaseCents(goalsSummary.totalTargetCents))")
+                                        Text("\(goalsSummary.activeGoalCount) · \(appState.formatBaseCents(goalsSummary.totalSavedCents)) / \(appState.formatBaseCents(goalsSummary.totalTargetCents))")
                                             .font(.caption.monospacedDigit())
                                             .foregroundStyle(.secondary)
                                     } else {
-                                        Text(appState.strings.savingsGoalsSubtitle)
+                                        Text(s.savingsGoalsSubtitle)
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -124,7 +125,7 @@ struct AccountsView: View {
                     }
                 }
 
-                Section("分期与信用计划") {
+                Section(s.installmentsSection) {
                     NavigationLink {
                         InstallmentsView()
                     } label: {
@@ -137,11 +138,11 @@ struct AccountsView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("分期管理")
+                                Text(s.installmentsTitle)
                                     .font(.body.weight(.medium))
                                 Text(instSummary.activePlanCount > 0
-                                     ? "\(instSummary.activePlanCount) 笔进行中 · 待还本金 \(appState.formatBaseCents(instSummary.remainingPrincipalCents))"
-                                     : "管理信用卡账单分期与免息分期")
+                                     ? "\(instSummary.activePlanCount) · \(appState.formatBaseCents(instSummary.remainingPrincipalCents))"
+                                     : s.installmentsSubtitle)
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -151,11 +152,11 @@ struct AccountsView: View {
                 }
             }
             .saifuGroupedListStyle()
-            .navigationTitle(appState.strings.tabAssets)
+            .navigationTitle(s.tabAssets)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { showingAddAccount = true } label: {
-                        Label("新增账户", systemImage: "plus")
+                        Label(s.addAccount, systemImage: "plus")
                     }
                 }
             }

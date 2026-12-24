@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saifu.android.ui.components.IconBadge
 import com.saifu.android.ui.components.IconRegistry
 import com.saifu.android.ui.theme.LocalSaifuColors
+import com.saifu.android.ui.theme.LocalSaifuStrings
 import com.saifu.android.ui.theme.parseHexColor
 import com.saifu.android.ui.viewmodel.AssetsViewModel
 import com.saifu.domain.model.Account
@@ -87,6 +88,7 @@ fun AssetsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalSaifuColors.current
+    val strings = LocalSaifuStrings.current
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
@@ -95,10 +97,10 @@ fun AssetsScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text("资产账户", fontWeight = FontWeight.Bold) },
+                title = { Text(strings.assetsTitle, fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(onClick = { showCreateDialog = true }) {
-                        Icon(Icons.Rounded.Add, contentDescription = "新增账户")
+                        Icon(Icons.Rounded.Add, contentDescription = strings.addAccount)
                     }
                 }
             )
@@ -127,22 +129,22 @@ fun AssetsScreen(
                     ) {
                         QuickFeatureTile(
                             icon = Icons.Rounded.CreditScore,
-                            title = "分期管理",
+                            title = strings.installmentsTitle,
                             subtitle = if (state.activeInstallmentCount > 0) {
-                                "${state.activeInstallmentCount} 个进行中"
+                                "${state.activeInstallmentCount} · ${strings.installmentsSubtitle}"
                             } else {
-                                "信用卡分期账单"
+                                strings.installmentsSubtitle
                             },
                             onClick = onOpenInstallments,
                             modifier = Modifier.weight(1f)
                         )
                         QuickFeatureTile(
                             icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                            title = "报销管理",
+                            title = strings.reimbursementsTitle,
                             subtitle = if (state.pendingReimbursementCount > 0) {
-                                "${state.pendingReimbursementCount} 笔待报销"
+                                "${state.pendingReimbursementCount}"
                             } else {
-                                "报销核销与入账"
+                                strings.reimbursementsTitle
                             },
                             onClick = onOpenReimbursements,
                             modifier = Modifier.weight(1f)
@@ -150,11 +152,11 @@ fun AssetsScreen(
                     }
                     QuickFeatureTile(
                         icon = Icons.Rounded.Savings,
-                        title = "存钱目标与心愿单",
+                        title = strings.savingsGoalsTitle,
                         subtitle = if (state.activeSavingsGoalCount > 0) {
-                            "${state.activeSavingsGoalCount} 个目标进行中 · 查看进度与达成预测"
+                            "${state.activeSavingsGoalCount} · ${strings.savingsGoalsSubtitle}"
                         } else {
-                            "设定心愿储蓄目标、绑定储蓄账户或定投追踪"
+                            strings.savingsGoalsSubtitle
                         },
                         onClick = onOpenSavingsGoals,
                         modifier = Modifier.fillMaxWidth()
@@ -165,7 +167,7 @@ fun AssetsScreen(
             if (state.assetAccounts.isNotEmpty()) {
                 item(key = "asset_accounts") {
                     AccountSectionCard(
-                        title = "资金与投资账户",
+                        title = strings.cashAndInvestmentAccounts,
                         accounts = state.assetAccounts,
                         onEdit = { editingAccount = it }
                     )
@@ -191,7 +193,7 @@ fun AssetsScreen(
                     ) {
                         Column(modifier = Modifier.padding(vertical = 8.dp)) {
                             Text(
-                                text = "已归档账户",
+                                text = strings.archivedAccounts,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.subtleText,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -216,7 +218,7 @@ fun AssetsScreen(
                                     TextButton(onClick = { viewModel.setArchived(acc.id, false) }) {
                                         Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("恢复")
+                                        Text(strings.restore)
                                     }
                                 }
                             }
@@ -332,6 +334,7 @@ private fun NetWorthCard(
     onAddAccount: () -> Unit
 ) {
     val colors = LocalSaifuColors.current
+    val strings = LocalSaifuStrings.current
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = colors.heroContainer,
@@ -343,7 +346,7 @@ private fun NetWorthCard(
                 .padding(20.dp)
         ) {
             Text(
-                text = "净资产",
+                text = strings.netWorth,
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.heroSubtle
             )
@@ -361,7 +364,7 @@ private fun NetWorthCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column {
-                    Text("总资产", style = MaterialTheme.typography.labelMedium, color = colors.heroSubtle)
+                    Text(strings.totalAssets, style = MaterialTheme.typography.labelMedium, color = colors.heroSubtle)
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         MoneyFormatter.formatCents(netWorth.totalAssetsCents),
@@ -371,7 +374,7 @@ private fun NetWorthCard(
                     )
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("总负债", style = MaterialTheme.typography.labelMedium, color = colors.heroSubtle)
+                    Text(strings.totalLiabilities, style = MaterialTheme.typography.labelMedium, color = colors.heroSubtle)
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         MoneyFormatter.formatCents(netWorth.totalLiabilitiesCents),
@@ -403,7 +406,7 @@ private fun NetWorthCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            "账户转账",
+                            strings.accountTransfer,
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.heroOnContainer,
                             fontWeight = FontWeight.SemiBold
@@ -429,7 +432,7 @@ private fun NetWorthCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            "新增账户",
+                            strings.addAccount,
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.heroContainer,
                             fontWeight = FontWeight.SemiBold

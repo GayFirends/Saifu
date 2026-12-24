@@ -28,6 +28,7 @@ struct LedgerView: View {
     }
 
     var body: some View {
+        let s = appState.strings
         NavigationStack {
             List {
                 // Monthly Cashflow Overview
@@ -70,19 +71,19 @@ struct LedgerView: View {
 
                         HStack(alignment: .top, spacing: 12) {
                             metricColumn(
-                                title: "净支出",
+                                title: s.netExpense,
                                 cents: summary.totalExpenseCents,
                                 color: SaifuTheme.expenseColor,
                                 alignment: .leading
                             )
                             metricColumn(
-                                title: "收入",
+                                title: s.monthlyIncome,
                                 cents: summary.totalIncomeCents,
                                 color: SaifuTheme.incomeColor,
                                 alignment: .center
                             )
                             metricColumn(
-                                title: "结余",
+                                title: s.monthlyBalance,
                                 cents: summary.balanceCents,
                                 color: .primary,
                                 alignment: .trailing
@@ -90,7 +91,7 @@ struct LedgerView: View {
                         }
 
                         if summary.totalRefundOffsetCents > 0 {
-                            Text("含退款/报销冲减 \(appState.formatBaseCents(summary.totalRefundOffsetCents))")
+                            Text("-\(appState.formatBaseCents(summary.totalRefundOffsetCents))")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -99,11 +100,11 @@ struct LedgerView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Divider()
                                 HStack {
-                                    Text("本月预算")
+                                    Text(s.monthlyBudget)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                     Spacer()
-                                    Text("剩余 \(appState.formatBaseCents(budget.remainingCents))")
+                                    Text(appState.formatBaseCents(budget.remainingCents))
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(budget.alertLevel == .exceeded ? SaifuTheme.expenseColor : .secondary)
                                 }
@@ -118,7 +119,7 @@ struct LedgerView: View {
                             Button {
                                 showingVoiceQuickInput = true
                             } label: {
-                                Label("语音 / 一句话快记", systemImage: "mic.fill")
+                                Label(s.voiceQuickAdd, systemImage: "mic.fill")
                                     .font(.caption.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 8)
@@ -130,7 +131,7 @@ struct LedgerView: View {
                             Button {
                                 showingReceiptOcr = true
                             } label: {
-                                Label("扫小票 OCR", systemImage: "doc.viewfinder")
+                                Label(s.ocrQuickAdd, systemImage: "doc.viewfinder")
                                     .font(.caption.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 8)
@@ -169,18 +170,18 @@ struct LedgerView: View {
                 if groups.isEmpty {
                     Section {
                         ContentUnavailableView {
-                            Label("本月暂无账单", systemImage: "tray")
+                            Label(s.emptyLedgerTitle, systemImage: "tray")
                         } description: {
-                            Text("点击右上角「+」开始记录，或加载演示数据快速预览。")
+                            Text(s.emptyLedgerSubtitle)
                         } actions: {
                             HStack(spacing: 12) {
-                                Button("记一笔") {
+                                Button(s.addNow) {
                                     appState.presentQuickAdd()
                                 }
                                 .buttonStyle(.borderedProminent)
 
                                 if appState.transactions.isEmpty {
-                                    Button("加载演示数据") {
+                                    Button(s.loadDemoDataTitle) {
                                         appState.loadDemoData()
                                     }
                                     .buttonStyle(.bordered)
@@ -202,12 +203,12 @@ struct LedgerView: View {
                                         Button(role: .destructive) {
                                             appState.deleteTransaction(id: detail.transaction.id)
                                         } label: {
-                                            Label("删除", systemImage: "trash")
+                                            Label(s.delete, systemImage: "trash")
                                         }
                                         Button {
                                             editingTransaction = detail.transaction
                                         } label: {
-                                            Label("编辑", systemImage: "pencil")
+                                            Label(s.edit, systemImage: "pencil")
                                         }
                                         .tint(SaifuTheme.brandPrimary)
                                     }
@@ -216,7 +217,7 @@ struct LedgerView: View {
                                             Button {
                                                 refundingDetail = detail
                                             } label: {
-                                                Label("退款", systemImage: "arrow.uturn.backward")
+                                                Label(s.refund, systemImage: "arrow.uturn.backward")
                                             }
                                             .tint(.orange)
                                         }
@@ -281,18 +282,18 @@ struct LedgerView: View {
                 ToolbarItemGroup(placement: .automatic) {
                     if !embeddedInSplitView {
                         Button { showingCalendar = true } label: {
-                            Label("日历", systemImage: "calendar")
+                            Label(s.calendar, systemImage: "calendar")
                         }
                     }
                     Button { showingSearch = true } label: {
-                        Label("搜索", systemImage: "magnifyingglass")
+                        Label(s.search, systemImage: "magnifyingglass")
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         appState.presentQuickAdd()
                     } label: {
-                        Label("记一笔", systemImage: "plus")
+                        Label(s.quickAdd, systemImage: "plus")
                     }
                 }
             }
@@ -327,7 +328,7 @@ struct LedgerView: View {
                     LedgerManagementView()
                         .toolbar {
                             ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { showingLedgerManager = false }
+                                Button(s.done) { showingLedgerManager = false }
                             }
                         }
                 }

@@ -88,10 +88,11 @@ struct MainTabView: View {
 
     private var splitViewShell: some View {
         @Bindable var state = appState
+        let s = appState.strings
 
         return NavigationSplitView {
             List(selection: $state.selectedSection) {
-                Section("当前账本") {
+                Section(s.sidebarCurrentLedger) {
                     Menu {
                         ForEach(appState.ledgers) { ledger in
                             Button {
@@ -117,7 +118,7 @@ struct MainTabView: View {
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                     if appState.activeLedger.isShared {
-                                        Text("共享")
+                                        Text(s.sharedBadge)
                                             .font(.system(size: 9, weight: .semibold))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
@@ -136,21 +137,21 @@ struct MainTabView: View {
                     .buttonStyle(.plain)
                 }
 
-                Section("记账") {
+                Section(s.sidebarBookkeeping) {
                     ForEach(primarySidebarSections) { section in
-                        Label(section.localizedTitle(using: appState.strings), systemImage: section.systemImage)
+                        Label(section.localizedTitle(using: s), systemImage: section.systemImage)
                             .tag(section)
                     }
                 }
-                Section("工具与管理") {
+                Section(s.sidebarTools) {
                     ForEach(advancedSidebarSections) { section in
-                        Label(section.localizedTitle(using: appState.strings), systemImage: section.systemImage)
+                        Label(section.localizedTitle(using: s), systemImage: section.systemImage)
                             .badge(section == .reimbursement ? appState.reimbursementSummary.pendingCount : 0)
                             .tag(section)
                     }
                 }
             }
-            .navigationTitle("财簿")
+            .navigationTitle(s.appName)
             #if os(macOS)
             .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 260)
             #endif

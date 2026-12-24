@@ -171,28 +171,29 @@ struct StatisticsView: View {
     }
 
     var body: some View {
+        let s = appState.strings
         NavigationStack {
             List {
                 // 1. Report Period & Filter Controls
                 Section {
                     VStack(spacing: 12) {
-                        Picker("周期", selection: $periodMode) {
+                        Picker("Period", selection: $periodMode) {
                             ForEach(ReportPeriodMode.allCases, id: \.self) { mode in
-                                Text(mode.displayName).tag(mode)
+                                Text(s.periodModeLabel(mode)).tag(mode)
                             }
                         }
                         .pickerStyle(.segmented)
 
                         HStack(spacing: 10) {
-                            Picker("类型", selection: $txType) {
-                                Text("支出").tag(TransactionType.expense)
-                                Text("收入").tag(TransactionType.income)
+                            Picker("Type", selection: $txType) {
+                                Text(s.expense).tag(TransactionType.expense)
+                                Text(s.income).tag(TransactionType.income)
                             }
                             .pickerStyle(.segmented)
 
-                            Picker("层级", selection: $groupByParentCategory) {
-                                Text("一级汇总").tag(true)
-                                Text("二级明细").tag(false)
+                            Picker("Level", selection: $groupByParentCategory) {
+                                Text(s.parentCategoryLevel).tag(true)
+                                Text(s.subCategoryLevel).tag(false)
                             }
                             .pickerStyle(.segmented)
                         }
@@ -269,11 +270,11 @@ struct StatisticsView: View {
                 }
 
                 // 2. Category Donut
-                Section(groupByParentCategory ? "分类占比（一级汇总）" : "分类占比（二级明细）") {
+                Section(groupByParentCategory ? s.parentCategoryLevel : s.subCategoryLevel) {
                     DonutChartView(
                         stats: report.categoryStats,
                         totalCents: report.totalAmountCents,
-                        centerTitle: txType == .expense ? "总支出" : "总收入",
+                        centerTitle: txType == .expense ? s.totalExpense : s.totalIncome,
                         currencyCode: appState.baseCurrencyCode,
                         rates: appState.currencyRateMap
                     )
@@ -290,7 +291,7 @@ struct StatisticsView: View {
                 }
 
                 // 4. Phase 4.2: Cash Flow Sankey Diagram
-                Section("现金流桑基图（\(periodMode.displayName)）") {
+                Section("\(s.cashFlowSankeyTitle) (\(s.periodModeLabel(periodMode)))") {
                     CashFlowSankeyChartView(
                         data: sankeyData,
                         currencyCode: appState.baseCurrencyCode,
@@ -302,13 +303,13 @@ struct StatisticsView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("月末净资产与资产负债走势")
+                            Text(s.netWorthTrendTitle)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Picker("跨度", selection: $netWorthMonthsCount) {
-                                Text("近6月").tag(6)
-                                Text("近12月").tag(12)
+                            Picker("Range", selection: $netWorthMonthsCount) {
+                                Text("6M").tag(6)
+                                Text("12M").tag(12)
                             }
                             .pickerStyle(.segmented)
                             .frame(width: 132)
@@ -322,20 +323,20 @@ struct StatisticsView: View {
                     }
                     .padding(.vertical, 2)
                 } header: {
-                    Text("净资产走势（跨账本账户汇总）")
+                    Text(s.netWorthTrendTitle)
                 }
 
                 // 6. Phase 4.2: Annual Calendar Heatmap
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("\(activeYear) 年每日收支强度")
+                            Text("\(activeYear)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Picker("热力维度", selection: $heatmapMode) {
-                                Text("支出").tag(TransactionType.expense)
-                                Text("收入").tag(TransactionType.income)
+                            Picker("Mode", selection: $heatmapMode) {
+                                Text(s.expense).tag(TransactionType.expense)
+                                Text(s.income).tag(TransactionType.income)
                             }
                             .pickerStyle(.segmented)
                             .frame(width: 120)
@@ -350,16 +351,16 @@ struct StatisticsView: View {
                     }
                     .padding(.vertical, 2)
                 } header: {
-                    Text("年度收支日历热力图")
+                    Text(s.annualHeatmapTitle)
                 }
 
                 // 7. Category Ranking
-                Section("分类排行（共 \(report.transactionCount) 笔）") {
+                Section("\(s.categoryRanking) (\(report.transactionCount))") {
                     if report.categoryStats.isEmpty {
                         ContentUnavailableView {
-                            Label("暂无统计数据", systemImage: "chart.pie")
+                            Label(s.emptyStatsTitle, systemImage: "chart.pie")
                         } description: {
-                            Text("该周期暂无可分析的账单记录。")
+                            Text(s.emptyStatsSubtitle)
                         }
                         .padding(.vertical, 12)
                     } else {
@@ -394,13 +395,13 @@ struct StatisticsView: View {
                 }
             }
             .saifuGroupedListStyle()
-            .navigationTitle("统计")
+            .navigationTitle(s.statsTitle)
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         appState.presentQuickAdd()
                     } label: {
-                        Label("记一笔", systemImage: "plus")
+                        Label(s.quickAdd, systemImage: "plus")
                     }
                 }
             }

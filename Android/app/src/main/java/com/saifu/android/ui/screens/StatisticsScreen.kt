@@ -61,6 +61,7 @@ import com.saifu.android.ui.components.NetWorthTrendChart
 import com.saifu.android.ui.components.TransactionItemRow
 import com.saifu.android.ui.components.TrendBarChart
 import com.saifu.android.ui.theme.LocalSaifuColors
+import com.saifu.android.ui.theme.LocalSaifuStrings
 import com.saifu.android.ui.theme.parseHexColor
 import com.saifu.android.ui.viewmodel.StatisticsUiState
 import com.saifu.android.ui.viewmodel.StatisticsViewModel
@@ -86,6 +87,7 @@ fun StatisticsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalSaifuColors.current
+    val strings = LocalSaifuStrings.current
 
     var highlightedIdx by remember(
         state.yearMonth,
@@ -104,7 +106,8 @@ fun StatisticsScreen(
     var pickingEndDate by remember { mutableStateOf(false) }
 
     val accentColor = if (state.targetType == TransactionType.EXPENSE) colors.expense else colors.income
-    val typeLabel = if (state.targetType == TransactionType.EXPENSE) "支出" else "收入"
+    val typeLabel = if (state.targetType == TransactionType.EXPENSE) strings.expense else strings.income
+    val totalTypeLabel = if (state.targetType == TransactionType.EXPENSE) strings.totalExpense else strings.totalIncome
     val sym = state.currencySymbol
 
     Scaffold(
@@ -114,10 +117,10 @@ fun StatisticsScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = {
                     Column {
-                        Text("统计报表", fontWeight = FontWeight.Bold)
+                        Text(strings.statsTitle, fontWeight = FontWeight.Bold)
                         if (state.baseCurrencyCode != "CNY") {
                             Text(
-                                text = "已按汇率折算为基准币种 ${state.baseCurrencyCode}",
+                                text = state.baseCurrencyCode,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.subtleText
                             )
@@ -143,10 +146,10 @@ fun StatisticsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val tabs = listOf(
-                        StatsReportSection.OVERVIEW to "收支概览",
-                        StatsReportSection.SANKEY to "现金流向",
-                        StatsReportSection.HEATMAP to "年度热力图",
-                        StatsReportSection.NET_WORTH to "净值走势"
+                        StatsReportSection.OVERVIEW to strings.statsOverview,
+                        StatsReportSection.SANKEY to strings.statsSankey,
+                        StatsReportSection.HEATMAP to strings.statsHeatmap,
+                        StatsReportSection.NET_WORTH to strings.statsNetWorth
                     )
                     tabs.forEach { (sec, title) ->
                         FilterChip(
@@ -183,8 +186,8 @@ fun StatisticsScreen(
                     if (state.report.categoryStats.isEmpty()) {
                         item(key = "empty_stats") {
                             EmptyStateCard(
-                                title = "该周期暂无${typeLabel}记录",
-                                subtitle = "切换时间周期或在「明细」中新增记账后即可生成图表"
+                                title = strings.emptyStatsTitle,
+                                subtitle = strings.emptyStatsSubtitle
                             )
                         }
                     } else {
@@ -202,7 +205,7 @@ fun StatisticsScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Text(
-                                        text = "${typeLabel}分类构成",
+                                        text = "${typeLabel} · ${strings.categoryBreakdown}",
                                         style = MaterialTheme.typography.titleMedium,
                                         modifier = Modifier.align(Alignment.Start)
                                     )
@@ -210,7 +213,7 @@ fun StatisticsScreen(
                                     CategoryDonutChart(
                                         stats = state.report.categoryStats,
                                         totalAmountCents = state.report.totalAmountCents,
-                                        centerTitle = "总$typeLabel",
+                                        centerTitle = totalTypeLabel,
                                         selectedIndex = highlightedIdx,
                                         currencySymbol = sym
                                     )
@@ -266,19 +269,19 @@ fun StatisticsScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "分类排行（点击查看明细）",
+                                            text = strings.categoryRanking,
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             FilterChip(
                                                 selected = state.groupByParentCategory,
                                                 onClick = { viewModel.setGroupByParentCategory(true) },
-                                                label = { Text("一级汇总", style = MaterialTheme.typography.labelSmall) }
+                                                label = { Text(strings.parentCategoryLevel, style = MaterialTheme.typography.labelSmall) }
                                             )
                                             FilterChip(
                                                 selected = !state.groupByParentCategory,
                                                 onClick = { viewModel.setGroupByParentCategory(false) },
-                                                label = { Text("二级明细", style = MaterialTheme.typography.labelSmall) }
+                                                label = { Text(strings.subCategoryLevel, style = MaterialTheme.typography.labelSmall) }
                                             )
                                         }
                                     }
@@ -660,16 +663,17 @@ private fun PeriodControlsBlock(
     onQuickCustomRange: (LocalDate, LocalDate) -> Unit
 ) {
     val colors = LocalSaifuColors.current
+    val strings = LocalSaifuStrings.current
     val sym = state.currencySymbol
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 4-way granularity selector
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             val modes = listOf(
-                StatsPeriodMode.MONTHLY to "按月",
-                StatsPeriodMode.QUARTERLY to "按季",
-                StatsPeriodMode.YEARLY to "按年",
-                StatsPeriodMode.CUSTOM to "自定义"
+                StatsPeriodMode.MONTHLY to strings.periodMonthly,
+                StatsPeriodMode.QUARTERLY to strings.periodQuarterly,
+                StatsPeriodMode.YEARLY to strings.periodYearly,
+                StatsPeriodMode.CUSTOM to strings.periodCustom
             )
             modes.forEachIndexed { idx, (mode, label) ->
                 SegmentedButton(
@@ -688,13 +692,13 @@ private fun PeriodControlsBlock(
                     onClick = { onSelectTargetType(TransactionType.EXPENSE) },
                     shape = SegmentedButtonDefaults.itemShape(0, 2),
                     icon = {}
-                ) { Text("支出") }
+                ) { Text(strings.expense) }
                 SegmentedButton(
                     selected = state.targetType == TransactionType.INCOME,
                     onClick = { onSelectTargetType(TransactionType.INCOME) },
                     shape = SegmentedButtonDefaults.itemShape(1, 2),
                     icon = {}
-                ) { Text("收入") }
+                ) { Text(strings.income) }
             }
         }
 
@@ -791,8 +795,9 @@ private fun PeriodControlsBlock(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceAround
                     ) {
-                        MetricItem("总$typeLabel", MoneyFormatter.formatCents(state.report.totalAmountCents, sym), accentColor)
-                        MetricItem("账单笔数", "${state.report.transactionCount} 笔", MaterialTheme.colorScheme.onSurface)
+                        val totalTitle = if (state.targetType == TransactionType.EXPENSE) strings.totalExpense else strings.totalIncome
+                        MetricItem(totalTitle, MoneyFormatter.formatCents(state.report.totalAmountCents, sym), accentColor)
+                        MetricItem(strings.txCountLabel, "${state.report.transactionCount}", MaterialTheme.colorScheme.onSurface)
                         val avgLabel = when (state.periodMode) {
                             StatsPeriodMode.MONTHLY, StatsPeriodMode.CUSTOM -> "日均$typeLabel"
                             StatsPeriodMode.QUARTERLY, StatsPeriodMode.YEARLY -> "月均$typeLabel"

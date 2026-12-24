@@ -52,6 +52,7 @@ import com.saifu.android.ui.components.MonthSelectorRow
 import com.saifu.android.ui.components.TransactionItemRow
 import com.saifu.android.ui.components.formatBudgetPeriodCompactRange
 import com.saifu.android.ui.theme.LocalSaifuColors
+import com.saifu.android.ui.theme.LocalSaifuStrings
 import com.saifu.android.ui.viewmodel.LedgerViewModel
 import com.saifu.domain.model.BudgetAlertLevel
 import com.saifu.domain.model.BudgetPeriod
@@ -76,6 +77,7 @@ fun LedgerScreen(
     onQuickVoice: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val strings = LocalSaifuStrings.current
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -117,10 +119,10 @@ fun LedgerScreen(
                 },
                 actions = {
                     IconButton(onClick = onOpenCalendar) {
-                        Icon(Icons.Rounded.CalendarMonth, contentDescription = "收支日历")
+                        Icon(Icons.Rounded.CalendarMonth, contentDescription = strings.calendar)
                     }
                     IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Rounded.Search, contentDescription = "搜索账单")
+                        Icon(Icons.Rounded.Search, contentDescription = strings.search)
                     }
                 }
             )
@@ -137,7 +139,7 @@ fun LedgerScreen(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                     ) {
-                        Icon(Icons.Rounded.DocumentScanner, contentDescription = "扫小票识别")
+                        Icon(Icons.Rounded.DocumentScanner, contentDescription = strings.ocrQuickAdd)
                     }
                     SmallFloatingActionButton(
                         onClick = onQuickVoice,
@@ -145,7 +147,7 @@ fun LedgerScreen(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                     ) {
-                        Icon(Icons.Rounded.Mic, contentDescription = "语音速记")
+                        Icon(Icons.Rounded.Mic, contentDescription = strings.voiceQuickAdd)
                     }
                 }
                 ExtendedFloatingActionButton(
@@ -154,7 +156,7 @@ fun LedgerScreen(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                    text = { Text("记一笔", fontWeight = FontWeight.SemiBold) }
+                    text = { Text(strings.quickAdd, fontWeight = FontWeight.SemiBold) }
                 )
             }
         }
@@ -178,9 +180,9 @@ fun LedgerScreen(
             if (state.dayGroups.isEmpty()) {
                 item(key = "empty_state") {
                     EmptyStateCard(
-                        title = "本月还没有记账记录",
-                        subtitle = "点击右下角「记一笔」，3 秒即可记录今日收支",
-                        actionLabel = "立即记一笔",
+                        title = strings.emptyLedgerTitle,
+                        subtitle = strings.emptyLedgerSubtitle,
+                        actionLabel = strings.addNow,
                         onAction = onAddTransaction
                     )
                 }
@@ -207,6 +209,7 @@ private fun MonthlySummaryCard(
     onClickBudget: () -> Unit
 ) {
     val colors = LocalSaifuColors.current
+    val strings = LocalSaifuStrings.current
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -219,7 +222,7 @@ private fun MonthlySummaryCard(
                 .padding(20.dp)
         ) {
             Text(
-                text = "本月支出",
+                text = strings.monthlyExpense,
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.heroSubtle
             )
@@ -240,7 +243,7 @@ private fun MonthlySummaryCard(
             ) {
                 Column {
                     Text(
-                        text = "本月收入",
+                        text = strings.monthlyIncome,
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.heroSubtle
                     )
@@ -254,7 +257,7 @@ private fun MonthlySummaryCard(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "本月结余",
+                        text = strings.monthlyBalance,
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.heroSubtle
                     )
@@ -291,9 +294,9 @@ private fun MonthlySummaryCard(
                         ) {
                             Text(
                                 text = if (budgetPeriod.isCustomCycle) {
-                                    "预算$cycleRangeTag：未设置"
+                                    "${strings.monthlyBudget}$cycleRangeTag"
                                 } else {
-                                    "本月总预算：未设置"
+                                    strings.budgetNotSet
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.heroOnContainer.copy(alpha = 0.9f),

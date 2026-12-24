@@ -47,6 +47,7 @@ import androidx.fragment.app.FragmentActivity
 import com.saifu.android.system.AppLockController
 import com.saifu.android.system.BiometricAuthHelper
 import com.saifu.android.ui.theme.LocalSaifuColors
+import com.saifu.android.ui.theme.LocalSaifuStrings
 import com.saifu.domain.util.PinSecurityHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -69,6 +70,7 @@ fun AppLockScreen(
     val biometricAvailable = remember(context) { BiometricAuthHelper.isBiometricAvailable(context) }
     val canUseBiometric = biometricEnabled && biometricAvailable && activity != null
     val colors = LocalSaifuColors.current
+    val strings = LocalSaifuStrings.current
     val scope = rememberCoroutineScope()
 
     var pin by remember { mutableStateOf("") }
@@ -102,13 +104,13 @@ fun AppLockScreen(
         pin = ""
         if (cooldown > 0L) {
             lockoutSeconds = cooldown
-            errorMessage = "PIN 多次错误，请 ${cooldown} 秒后重试"
+            errorMessage = strings.formatPinLockout(cooldown)
         } else {
             val attempts = appLockController?.failedAttemptsCount() ?: 0
             errorMessage = if (attempts >= 3) {
-                "PIN 密码错误（已失败 $attempts 次）"
+                "${strings.pinIncorrect} ($attempts)"
             } else {
-                "PIN 密码错误，请重试"
+                strings.pinIncorrect
             }
         }
     }
@@ -209,12 +211,12 @@ fun AppLockScreen(
                     }
                 }
                 Text(
-                    text = "Saifu 财簿已锁定",
+                    text = strings.appLockedTitle,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (canUseBiometric) "输入 PIN 密码或使用生物识别解锁" else "请输入 PIN 密码解锁",
+                    text = if (canUseBiometric) strings.appLockedPromptBio else strings.appLockedPromptPin,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.subtleText
                 )
@@ -249,7 +251,7 @@ fun AppLockScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     val displayError = when {
-                        lockoutSeconds > 0L -> "PIN 多次错误，请 ${lockoutSeconds} 秒后重试"
+                        lockoutSeconds > 0L -> strings.formatPinLockout(lockoutSeconds)
                         else -> errorMessage
                     }
                     if (displayError != null) {
@@ -267,7 +269,7 @@ fun AppLockScreen(
                         enabled = !isVerifying,
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("确认解锁")
+                        Text(strings.unlockConfirm)
                     }
                 } else {
                     Spacer(modifier = Modifier.height(40.dp))
@@ -314,7 +316,7 @@ fun AppLockScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Fingerprint,
-                                contentDescription = "生物识别解锁",
+                                contentDescription = strings.biometricUnlock,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(30.dp)
                             )
@@ -327,7 +329,7 @@ fun AppLockScreen(
                             }
                         ) {
                             Text(
-                                text = "清空",
+                                text = strings.clear,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = colors.subtleText
                             )
@@ -353,7 +355,7 @@ fun AppLockScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                            contentDescription = "删除",
+                            contentDescription = strings.delete,
                             tint = colors.subtleText,
                             modifier = Modifier.size(24.dp)
                         )

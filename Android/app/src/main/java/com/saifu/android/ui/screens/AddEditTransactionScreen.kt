@@ -100,6 +100,7 @@ import com.saifu.android.ui.components.ReceiptOcrSheet
 import com.saifu.android.ui.components.ReceiptPreviewDialog
 import com.saifu.android.ui.components.VoiceAndNlpCaptureSheet
 import com.saifu.android.ui.theme.LocalSaifuColors
+import com.saifu.android.ui.theme.LocalSaifuStrings
 import com.saifu.android.ui.theme.parseHexColor
 import com.saifu.android.ui.viewmodel.AddEditTransactionViewModel
 import com.saifu.domain.model.Account
@@ -137,6 +138,7 @@ fun AddEditTransactionScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = LocalSaifuColors.current
+    val strings = LocalSaifuStrings.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -279,9 +281,9 @@ fun AddEditTransactionScreen(
                         )
                     } else {
                         val types = listOf(
-                            TransactionType.EXPENSE to "支出",
-                            TransactionType.INCOME to "收入",
-                            TransactionType.TRANSFER to "转账"
+                            TransactionType.EXPENSE to strings.expense,
+                            TransactionType.INCOME to strings.income,
+                            TransactionType.TRANSFER to strings.transfer
                         )
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             types.forEachIndexed { idx, (type, label) ->
@@ -303,7 +305,7 @@ fun AddEditTransactionScreen(
                             IconButton(onClick = { showOcrSheet = true }) {
                                 Icon(
                                     Icons.Rounded.DocumentScanner,
-                                    contentDescription = "扫小票 OCR",
+                                    contentDescription = strings.ocrQuickAdd,
                                     tint = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -311,7 +313,7 @@ fun AddEditTransactionScreen(
                         IconButton(onClick = { showVoiceSheet = true }) {
                             Icon(
                                 Icons.Rounded.Mic,
-                                contentDescription = "语音与一句话速记",
+                                contentDescription = strings.voiceQuickAdd,
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -320,7 +322,7 @@ fun AddEditTransactionScreen(
                         IconButton(onClick = { showDeleteConfirm = true }) {
                             Icon(
                                 Icons.Rounded.DeleteOutline,
-                                contentDescription = "删除账单",
+                                contentDescription = strings.delete,
                                 tint = MaterialTheme.colorScheme.error
                             )
                         }

@@ -129,21 +129,22 @@ struct AddTransactionView: View {
     }
 
     var body: some View {
+        let s = appState.strings
         NavigationStack {
             VStack(spacing: 0) {
                 if editingTransaction?.type == .refund {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.uturn.backward.circle.fill")
-                        Text(editingTransaction?.isReimbursementInflow == true ? "报销入账记录" : "退款冲减记录")
+                        Text(editingTransaction?.isReimbursementInflow == true ? s.reimbursementsTitle : s.refund)
                             .font(.subheadline.weight(.medium))
                     }
                     .foregroundStyle(SaifuTheme.incomeColor)
                     .padding(.top, 10)
                 } else {
-                    Picker("类型", selection: $txType) {
-                        Text("支出").tag(TransactionType.expense)
-                        Text("收入").tag(TransactionType.income)
-                        Text("转账").tag(TransactionType.transfer)
+                    Picker("Type", selection: $txType) {
+                        Text(s.expense).tag(TransactionType.expense)
+                        Text(s.income).tag(TransactionType.income)
+                        Text(s.transfer).tag(TransactionType.transfer)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
@@ -168,7 +169,7 @@ struct AddTransactionView: View {
                             Button {
                                 showingVoiceSheet = true
                             } label: {
-                                Label("语音 / 一句话", systemImage: "mic.fill")
+                                Label(s.voiceQuickAdd, systemImage: "mic.fill")
                                     .font(.caption.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 7)
@@ -180,7 +181,7 @@ struct AddTransactionView: View {
                             Button {
                                 showingOcrSheet = true
                             } label: {
-                                Label("扫小票 / 截图 OCR", systemImage: "doc.viewfinder")
+                                Label(s.ocrQuickAdd, systemImage: "doc.viewfinder")
                                     .font(.caption.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 7)

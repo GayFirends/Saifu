@@ -34,10 +34,11 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var state = appState
+        let s = appState.strings
 
         NavigationStack {
             Form {
-                Section("多账本与多币种") {
+                Section(s.sectionLedgersAndCurrencies) {
                     NavigationLink {
                         LedgerManagementView()
                     } label: {
@@ -46,7 +47,7 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(SaifuTheme.brandPrimary)
                         } label: {
-                            Label("多账本管理", systemImage: "books.vertical")
+                            Label(s.ledgersManagementTitle, systemImage: "books.vertical")
                         }
                     }
 
@@ -55,11 +56,11 @@ struct SettingsView: View {
                     } label: {
                         LabeledContent {
                             let members = appState.activeMembers(forLedgerId: appState.activeLedger.id)
-                            Text(appState.activeLedger.isShared ? "已开启 · \(members.count) 人" : "未开启")
+                            Text(appState.activeLedger.isShared ? "\(s.statusEnabled) · \(members.count)" : s.statusDisabled)
                                 .font(.caption)
                                 .foregroundStyle(appState.activeLedger.isShared ? Color(hex: "#7C3AED") : .secondary)
                         } label: {
-                            Label(appState.strings.sharedLedgerTitle, systemImage: "person.2")
+                            Label(s.sharedLedgerTitle, systemImage: "person.2")
                         }
                     }
 
@@ -67,20 +68,20 @@ struct SettingsView: View {
                         CurrencyManagementView()
                     } label: {
                         LabeledContent {
-                            Text("\(appState.baseCurrencyCode) · \(appState.currencyRates.count) 币种")
+                            Text("\(appState.baseCurrencyCode) · \(appState.currencyRates.count)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         } label: {
-                            Label("多币种与汇率", systemImage: "coloncurrencysign.arrow.circlepath")
+                            Label(s.currenciesTitle, systemImage: "coloncurrencysign.arrow.circlepath")
                         }
                     }
                 }
 
-                Section("账单导入与云同步") {
+                Section(s.sectionImportAndSync) {
                     NavigationLink {
                         BillImportView()
                     } label: {
-                        Label("多源账单导入（CSV / PDF）", systemImage: "doc.text.viewfinder")
+                        Label(s.billImportTitle, systemImage: "doc.text.viewfinder")
                     }
 
                     NavigationLink {
@@ -88,29 +89,29 @@ struct SettingsView: View {
                     } label: {
                         LabeledContent {
                             let labelText = appState.webDavConfig.isConfigured
-                                ? (appState.webDavConfig.isE2eeReady ? "已配置 · E2EE" : "已配置")
-                                : "未配置"
+                                ? (appState.webDavConfig.isE2eeReady ? "\(s.statusConfigured) · E2EE" : s.statusConfigured)
+                                : s.statusNotConfigured
                             Text(labelText)
                                 .font(.caption)
                                 .foregroundStyle(appState.webDavConfig.isConfigured ? SaifuTheme.incomeColor : .secondary)
                         } label: {
-                            Label(appState.strings.webDavTitle, systemImage: "icloud")
+                            Label(s.webDavTitle, systemImage: "icloud")
                         }
                     }
 
                     NavigationLink {
                         ShortcutsGuideView()
                     } label: {
-                        Label("快捷指令与 Siri 快记", systemImage: "bolt.horizontal.circle")
+                        Label(s.shortcutsTitle, systemImage: "bolt.horizontal.circle")
                     }
                 }
 
-                Section("记账工具与管理") {
+                Section(s.sectionFinancialTools) {
                     #if !os(macOS)
                     NavigationLink {
                         BudgetView()
                     } label: {
-                        Label("预算与发薪日", systemImage: "chart.bar.doc.horizontal")
+                        Label(s.budgetTitle, systemImage: "chart.bar.doc.horizontal")
                     }
                     #endif
 
@@ -120,12 +121,12 @@ struct SettingsView: View {
                         LabeledContent {
                             let activeGoals = appState.savingsGoalsSummary.activeGoalCount
                             if activeGoals > 0 {
-                                Text("\(activeGoals) 个进行中")
+                                Text("\(activeGoals)")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(SaifuTheme.incomeColor)
                             }
                         } label: {
-                            Label(appState.strings.savingsGoalsTitle, systemImage: "target")
+                            Label(s.savingsGoalsTitle, systemImage: "target")
                         }
                     }
 
@@ -133,18 +134,18 @@ struct SettingsView: View {
                         RecurringRulesView()
                     } label: {
                         LabeledContent {
-                            Text("\(appState.recurringRules.filter(\.isEnabled).count) 条启用")
+                            Text("\(appState.recurringRules.filter(\.isEnabled).count)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         } label: {
-                            Label("周期记账", systemImage: "repeat")
+                            Label(s.recurringTitle, systemImage: "repeat")
                         }
                     }
 
                     NavigationLink {
                         CategoriesAndTagsView()
                     } label: {
-                        Label("分类与标签管理", systemImage: "folder.badge.gearshape")
+                        Label(s.categoriesAndTagsTitle, systemImage: "folder.badge.gearshape")
                     }
 
                     NavigationLink {
@@ -153,12 +154,12 @@ struct SettingsView: View {
                         LabeledContent {
                             let pending = appState.reimbursementSummary.pendingCount
                             if pending > 0 {
-                                Text("\(pending) 笔待报销")
+                                Text("\(pending)")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(SaifuTheme.warningColor)
                             }
                         } label: {
-                            Label("报销管理", systemImage: "doc.text.magnifyingglass")
+                            Label(s.reimbursementsTitle, systemImage: "doc.text.magnifyingglass")
                         }
                     }
 
@@ -168,50 +169,50 @@ struct SettingsView: View {
                         LabeledContent {
                             let active = appState.installmentSummary.activePlanCount
                             if active > 0 {
-                                Text("\(active) 笔进行中")
+                                Text("\(active)")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
                         } label: {
-                            Label("信用卡分期管理", systemImage: "calendar.badge.clock")
+                            Label(s.installmentsTitle, systemImage: "calendar.badge.clock")
                         }
                     }
                 }
 
-                Section("提醒与安全") {
+                Section(s.sectionSecurityAndReminders) {
                     Toggle(isOn: $state.dailyReminderEnabled) {
-                        Label("每日记账提醒", systemImage: "bell.badge")
+                        Label(s.dailyReminderTitle, systemImage: "bell.badge")
                     }
 
                     if appState.dailyReminderEnabled {
-                        DatePicker("提醒时间", selection: reminderTimeBinding, displayedComponents: .hourAndMinute)
+                        DatePicker(s.reminderTimeTitle, selection: reminderTimeBinding, displayedComponents: .hourAndMinute)
                     }
 
                     NavigationLink {
                         AppLockSettingsView()
                     } label: {
                         LabeledContent {
-                            Text(appState.appLock.isLockEnabled ? "已开启" : "未开启")
+                            Text(appState.appLock.isLockEnabled ? s.statusEnabled : s.statusDisabled)
                                 .font(.caption)
                                 .foregroundStyle(appState.appLock.isLockEnabled ? SaifuTheme.incomeColor : .secondary)
                         } label: {
-                            Label("应用锁与生物识别", systemImage: "lock.shield")
+                            Label(s.appLockTitle, systemImage: "lock.shield")
                         }
                     }
                 }
 
-                Section(appState.strings.appearanceSection) {
-                    Picker(appState.strings.themeModeTitle, selection: $state.themeMode) {
+                Section(s.appearanceSection) {
+                    Picker(s.themeModeTitle, selection: $state.themeMode) {
                         ForEach(ThemeMode.allCases, id: \.self) { mode in
-                            Text(mode.displayName).tag(mode)
+                            Text(s.themeModeLabel(mode)).tag(mode)
                         }
                     }
 
-                    Picker(appState.strings.languageTitle, selection: $state.appLanguage) {
-                        Text(appState.strings.languageSystem).tag(AppLanguage.system)
-                        Text(appState.strings.languageZhCn).tag(AppLanguage.zhCN)
-                        Text(appState.strings.languageEn).tag(AppLanguage.en)
-                        Text(appState.strings.languageJa).tag(AppLanguage.ja)
+                    Picker(s.languageTitle, selection: $state.appLanguage) {
+                        Text(s.languageSystem).tag(AppLanguage.system)
+                        Text(s.languageZhCn).tag(AppLanguage.zhCN)
+                        Text(s.languageEn).tag(AppLanguage.en)
+                        Text(s.languageJa).tag(AppLanguage.ja)
                     }
                 }
 
@@ -227,19 +228,19 @@ struct SettingsView: View {
                             alertMessage = error.localizedDescription
                         }
                     } label: {
-                        Label("导出 JSON 全量备份", systemImage: "square.and.arrow.up")
+                        Label(s.exportJsonTitle, systemImage: "square.and.arrow.up")
                     }
 
                     Button {
                         showingEncryptedExportSheet = true
                     } label: {
-                        Label("导出加密 JSON 备份（E2EE）", systemImage: "lock.doc")
+                        Label(s.exportEncryptedJsonTitle, systemImage: "lock.doc")
                     }
 
                     Button {
                         showingImporter = true
                     } label: {
-                        Label("从 JSON 文件恢复备份（支持明文 / E2EE）", systemImage: "square.and.arrow.down")
+                        Label(s.restoreJsonTitle, systemImage: "square.and.arrow.down")
                     }
 
                     Button {
@@ -248,29 +249,29 @@ struct SettingsView: View {
                         exportFilename = "saifu-transactions-\(dateStamp()).csv"
                         showingExporter = true
                     } label: {
-                        Label("导出 CSV 账单（UTF-8 BOM）", systemImage: "tablecells")
+                        Label(s.exportCsvTitle, systemImage: "tablecells")
                     }
                 } header: {
-                    Text("数据备份与导出")
+                    Text(s.sectionBackupAndExport)
                 } footer: {
-                    Text("JSON 备份与 Android 端 Schema v1–v5（含存钱目标、共享成员与 E2EE 加密信封）完全互通，可直接通过「文件」或「访达」跨端迁移。")
+                    Text("JSON Schema v1–v\(BackupSnapshot.currentSchemaVersion) · SAIFU_E2EE_V1")
                 }
 
-                Section("体验数据") {
+                Section(s.sectionDemoAndReset) {
                     Button {
                         showingDemoDataConfirm = true
                     } label: {
-                        Label("加载演示账单数据", systemImage: "sparkles")
+                        Label(s.loadDemoDataTitle, systemImage: "sparkles")
                     }
                 }
 
-                Section("关于财簿") {
-                    LabeledContent("版本", value: "5.0.0 (Phase 5)")
-                    LabeledContent("数据契约", value: "Schema v\(BackupSnapshot.currentSchemaVersion)")
+                Section(s.sectionAbout) {
+                    LabeledContent(s.versionLabel, value: "5.0.0 (Phase 5)")
+                    LabeledContent(s.schemaLabel, value: "Schema v\(BackupSnapshot.currentSchemaVersion)")
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle(appState.strings.settingsTitle)
+            .navigationTitle(s.settingsTitle)
             .fileExporter(
                 isPresented: $showingExporter,
                 document: exportDocument ?? SaifuTextDocument(),

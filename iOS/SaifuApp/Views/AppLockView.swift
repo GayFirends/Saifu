@@ -11,6 +11,7 @@ struct AppLockOverlayView: View {
     private var isInputDisabled: Bool { isVerifying || lockoutSecondsRemaining > 0 }
 
     var body: some View {
+        let s = appState.strings
         ZStack {
             SaifuTheme.windowBackground
                 .ignoresSafeArea()
@@ -22,9 +23,9 @@ struct AppLockOverlayView: View {
                     Image(systemName: "lock.shield.fill")
                         .font(.system(size: 44))
                         .foregroundStyle(SaifuTheme.brandPrimary)
-                    Text("财簿已锁定")
+                    Text(s.appLockedTitle)
                         .font(.title2.weight(.bold))
-                    Text("请输入 4–6 位 PIN 码或使用\(lock.biometricLabel)解锁")
+                    Text(s.formatAppLockedPrompt(biometricLabel: lock.biometricLabel))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -40,14 +41,14 @@ struct AppLockOverlayView: View {
                 .padding(.vertical, 4)
 
                 if lockoutSecondsRemaining > 0 {
-                    Text("尝试次数过多，请 \(lockoutSecondsRemaining) 秒后再试")
+                    Text(s.formatPinLockout(seconds: lockoutSecondsRemaining))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(SaifuTheme.expenseColor)
                 } else if isVerifying {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("正在验证 PIN 码…")
+                        Text(s.verifyingPin)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -62,14 +63,14 @@ struct AppLockOverlayView: View {
 
                 #if os(macOS)
                 VStack(spacing: 12) {
-                    SecureField("输入 4–6 位 PIN 码", text: $pinInput)
+                    SecureField("4–6 PIN", text: $pinInput)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 220)
                         .disabled(isInputDisabled)
                         .onSubmit { submitPin() }
 
                     HStack(spacing: 12) {
-                        Button("解锁") { submitPin() }
+                        Button(s.unlockConfirm) { submitPin() }
                             .buttonStyle(.borderedProminent)
                             .disabled(pinInput.count < 4 || isInputDisabled)
 
@@ -87,7 +88,7 @@ struct AppLockOverlayView: View {
                 numericPad
                     .frame(maxWidth: 280)
 
-                Button("确认解锁") {
+                Button(s.unlockConfirm) {
                     submitPin()
                 }
                 .buttonStyle(.borderedProminent)

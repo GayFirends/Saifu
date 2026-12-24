@@ -52,7 +52,7 @@
 - **多账本、多币种与在线实时汇率刷新**：独立隔离家庭、旅行、项目等账本；内置 **11 种常用货币**（锚定 CNY）及自定义 ISO 币种汇率，支持一键拉取公开在线汇率（ExchangeRate-API 主源 + Frankfurter/ECB 自动回退）及每日自动静默刷新，同时保留完整离线兜底与自定义汇率不覆盖。
 - **端到端加密（E2EE）与 WebDAV 双向增量同步**：采用 `SAIFU_E2EE_V1` 信封（PBKDF2-HMAC-SHA256 120,000 次迭代 + `AES-256-GCM`，Android JVM 与 Apple CryptoKit 字节级互通），全面覆盖 WebDAV 主库同步、共享账本房间与本地 JSON 加密备份导出/恢复；WebDAV 原生支持坚果云、Nextcloud、群晖/飞牛 NAS，基于 `updatedAtEpochMs`（LWW）+ Tombstone 逻辑删除 + 离线 ID 冲突自动重分配实现双向增量合并，并按 SHA-256 内容寻址增量同步票据图片（`attachments/<sha256>.jpg`）。
 - **多平台 CSV / PDF 账单导入与自定义模板**：自动识别 UTF-8 / UTF-8 BOM / GB18030 (GBK) 编码，原生支持 **微信支付、支付宝、Apple Card、主流银行 CSV 与银行对账单 PDF**（原生文本提取 + 扫描件端侧 OCR 兜底）；内置可视化 **自定义 CSV 列映射模板编辑器**（实时表头预览、字段映射、实时试解析与本地持久化复用），配合关键词智能分类、按交易单号 (`externalId`) 与指纹双重去重后原子入账。
-- **多语言国际化、自动化记账、小组件与隐私保护**：内置 **跟随系统 / 简体中文 / English / 日本語** 实时切换；Android 端支持本地监听微信支付/支付宝付款与收款通知进入待确认队列一键入账；Apple 端提供 **App Intents / Siri / 快捷指令**（一句话记账、快速记一笔、查询本月收支，适配轻点背面、操作按钮与 Apple Pay 自动化）；双端均配备桌面/锁屏小组件、每日记账提醒、4–6 位随机盐值 SHA-256 PIN 应用锁及生物识别解锁。
+- **多语言国际化、自动化记账、小组件与隐私保护**：内置 **跟随系统 / 简体中文 / English / 日本語** 实时切换（覆盖主导航、明细、统计、资产、记一笔、设置与应用锁核心界面）；Android 端支持本地监听微信支付/支付宝付款与收款通知进入待确认队列一键入账；Apple 端提供 **App Intents / Siri / 快捷指令**（一句话记账、快速记一笔、查询本月收支，适配轻点背面、操作按钮与 Apple Pay 自动化）；双端均配备桌面/锁屏小组件、每日记账提醒、4–6 位 PBKDF2-HMAC-SHA256（120,000 次迭代 + 单调时钟失败退避冷却 + 凭据安全存储 + 锁定时卸载主界面）PIN 应用锁及生物识别解锁。
 
 ---
 
@@ -238,6 +238,7 @@ Saifu 坚持 **数据归用户所有（Local-First & User-Owned）**，不依赖
 
 ```text
 saifu/
+├── .github/workflows/ci.yml                  # GitHub Actions 双端 CI（Android Gradle 测试/构建 + Apple SwiftPM/Xcode 构建）
 ├── README.md                                 # 仓库总览、截图、上手指南与路线图
 ├── docs/                                     # 跨平台共享文档与截图资源
 │   ├── 01-competitive-research.md            # 同类记账 App 调研报告
@@ -309,7 +310,7 @@ saifu/
 ### 参与贡献
 1. Fork 本仓库并从 `main` 创建特性分支（如 `feat/webdav-e2ee` 或 `fix/budget-cycle`）。
 2. 若改动涉及跨平台数据字段或领域规则，请确保同步更新 Android `core-domain` 与 Apple `SaifuCore` 及对应单元测试，并保证 Schema 向下兼容。
-3. 提交前请确保两端单元测试全部通过：
-   - Android：`cd Android && ./gradlew :core-domain:test :app:testDebugUnitTest`
-   - Apple：`cd iOS && swift test`
+3. 提交前请确保两端单元测试与构建全部通过（GitHub Actions `ci.yml` 亦会自动验证）：
+   - Android：`cd Android && ./gradlew :core-domain:test :app:testDebugUnitTest :app:assembleDebug`
+   - Apple：`cd iOS && swift test`（以及 `xcodebuild -project Saifu.xcodeproj -scheme Saifu -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build`）
 4. 提交清晰的 Pull Request 描述改动动机、效果截图与验证方式。

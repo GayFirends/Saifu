@@ -9,7 +9,7 @@
 - **F11 二级分类、多标签与票据附件**：树形分类管理、记账页二级分类子条、统计页「一级汇总 / 二级明细」切换、父分类预算自动归集、多标签管理与筛选、`PhotosPicker` 本地 JPEG 压缩票据图片预览。
 - **F12 退款与报销管理**：支出支持单笔/多笔部分退款（校验累计退款 ≤ 原支出，冲减原支出统计/预算不虚增收入）；支持标记「待报销」并在独立报销管理页进行单笔/批量报销入账。
 - **F13 信用卡进阶管理与分期**：信用卡额度利用率进度条、可用额度、还款倒计时、当日刷卡免息期测算；分期计划 CRUD、首期吸收余数分分摊、自动/手动入账下一期、按剩余本金提前结清。
-- **F14 每日提醒与应用锁**：`UserNotifications` 每日定时记账提醒与信用卡还款提醒；4–6 位随机盐值 SHA-256 PIN 应用锁 + Face ID / Touch ID（`LocalAuthentication`）生物识别解锁，支持冷启动与切入后台超时自动锁定。
+- **F14 每日提醒与应用锁**：`UserNotifications` 每日定时记账提醒与信用卡还款提醒；4–6 位 PBKDF2-HMAC-SHA256（120,000 次迭代，向下兼容旧版 v1 哈希并自动无感升级）PIN 应用锁 + Keychain 原子凭据持久化 + 单调时钟失败冷却 + Face ID / Touch ID（`LocalAuthentication`）生物识别解锁，支持冷启动与切入后台超时自动锁定并在锁定态卸载主界面。
 - **F15 多账本隔离**：支持自定义名称、图标、配色与本位币的多账本 CRUD、归档/恢复、设为默认账本；流水、预算、周期规则与分期计划按账本严格隔离，账户资产全局共享；支持在 iPhone 顶部栏与 iPad/macOS 侧边栏一键切换账本。
 - **F16 多币种与汇率管理**：内置 11 种常用货币（锚定 CNY）及自定义币种 CRUD、快捷汇率换算器与恢复默认汇率；账户与交易均支持独立币种，外币流水/资产自动显示本位币折算预览，统计/预算/净资产/日历/报销全链路多币种聚合。
 - **F17 微信/支付宝账单导入**：支持 UTF-8 / UTF-8 BOM / UTF-16 / GB18030 (GBK) 智能编码解码，自动识别微信支付与支付宝 CSV 表头、过滤关闭/退款/不计收支行、关键词自动归类、交易单号与指纹双重去重、逐条分类微调及原子批量导入。
@@ -23,7 +23,7 @@
 - **F25 家庭 / 伴侣共享账本与 AA 分摊**：支持开启账本共享与设置房间码、管理成员（含归档）、在记一笔支出页选择代付人与 **均分 / 按比例 / 按精确金额** AA 分摊，自动计算成员净余额、最少转账笔数结算方案并支持一键记账结清及 WebDAV 隔离房间同步。
 - **F26 在线实时汇率自动刷新**：基于 `ExchangeRateSyncClient`（ExchangeRate-API 主源 + Frankfurter/ECB 自动回退）在币种汇率页一键刷新或按日自动静默刷新，保留自定义汇率不丢失与完全离线兜底。
 - **F27 全链路端到端加密（E2EE）**：基于 CommonCrypto PBKDF2-HMAC-SHA256（120,000 次迭代）+ CryptoKit `AES-256-GCM` 实现 `SAIFU_E2EE_V1` 加密信封，与 Android JVM 字节级互通，覆盖 WebDAV 主库同步、共享账本房间及本地加密 JSON 备份导出/自动检测解密恢复。
-- **F28 多语言国际化（i18n）**：支持 **跟随系统 / 简体中文 / English / 日本語** 实时切换，结合 `SaifuStrings` 与 SwiftUI `.environment(\.locale, ...)` 无缝联动日期、数字与界面文案。
+- **F28 多语言国际化（i18n）**：支持 **跟随系统 / 简体中文 / English / 日本語** 实时切换，结合 `SaifuStrings`（覆盖主导航、明细、统计、资产、记一笔、设置、应用锁与 Phase 5 专项页）与 SwiftUI `.environment(\.locale, ...)` 无缝联动日期、数字与界面文案。
 
 ## 目录结构
 
@@ -38,7 +38,7 @@ iOS/
 │   ├── Codec/                    # CsvBackupCodec, JsonBackupCodec (v1–v5), SnapshotCryptoCodec, ExchangeRateParser, BillImportParser, SnapshotMerger, QuickBookkeepingParser, ReceiptOcrParser
 │   ├── Seed/                     # 默认一/二级分类、账户、多账本与 11 币种汇率
 │   └── Store/                    # SaifuDataStore 离线原子持久化仓储（含 Tombstone、存钱目标、共享成员、E2EE 导出恢复与双向合并）
-├── Tests/SaifuCoreTests/         # Swift Testing 领域层单元测试（25 项全通过，含 Android JVM E2EE 字节级向量校验）
+├── Tests/SaifuCoreTests/         # Swift Testing 领域层单元测试（34 项全通过，含 Android JVM E2EE 字节级向量校验与跨币种/安全回归测试）
 ├── SaifuWidget/                  # WidgetKit 桌面与锁屏小组件扩展（iOS / iPadOS / macOS）
 └── SaifuApp/                     # iOS / iPadOS / macOS 自适应 SwiftUI 界面
     ├── SaifuApp.swift            # 入口、多语言 Locale、⌘N 快捷键、saifu:// 深链路由、应用锁、前台在线汇率刷新与后台 WebDAV 自动同步
@@ -58,7 +58,16 @@ export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 cd iOS && swift test
 ```
 
-2. 直接在 Xcode 中打开并选择 iPhone / iPad 模拟器或 My Mac 运行：
+2. 命令行无签名构建验证（macOS & iOS Simulator）：
+
+```bash
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+cd iOS
+xcodebuild -project Saifu.xcodeproj -scheme Saifu -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build
+xcodebuild -project Saifu.xcodeproj -scheme Saifu -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+```
+
+3. 直接在 Xcode 中打开并选择 iPhone / iPad 模拟器或 My Mac 运行：
 
 ```bash
 open iOS/Saifu.xcodeproj

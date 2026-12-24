@@ -223,24 +223,24 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item(key = "planning_section") {
-                SettingsCard(title = "财务管理") {
+                SettingsCard(title = strings.sectionFinancialTools) {
                     SettingsRow(
                         icon = Icons.Rounded.EventRepeat,
-                        title = "周期记账",
+                        title = strings.recurringTitle,
                         subtitle = "按日、周、月或年自动入账重复账单",
                         onClick = onOpenRecurring
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                        title = "报销管理",
+                        title = strings.reimbursementsTitle,
                         subtitle = "跟踪待报销支出，支持批量核销入账",
                         onClick = onOpenReimbursements
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.CreditScore,
-                        title = "分期管理",
+                        title = strings.installmentsTitle,
                         subtitle = "管理信用卡分期期数、手续费与提前结清",
                         onClick = onOpenInstallments
                     )
@@ -254,28 +254,28 @@ fun SettingsScreen(
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.PieChart,
-                        title = "月度预算",
+                        title = strings.budgetTitle,
                         subtitle = "当前按${formatBudgetStartDayLabel(budgetStartDay)}统计",
                         onClick = onOpenBudget
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.DateRange,
-                        title = "预算周期起始日",
+                        title = strings.budgetStartDayTitle,
                         subtitle = formatBudgetStartDayLabel(budgetStartDay),
                         onClick = { showBudgetStartDayDialog = true }
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.Category,
-                        title = "收支分类",
+                        title = strings.categoriesTitle,
                         subtitle = "自定义一二级分类、图标与颜色",
                         onClick = onOpenCategories
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.LocalOffer,
-                        title = "标签管理",
+                        title = strings.tagsTitle,
                         subtitle = "创建与管理账单自定义标签",
                         onClick = onOpenTags
                     )
@@ -283,10 +283,10 @@ fun SettingsScreen(
             }
 
             item(key = "security_section") {
-                SettingsCard(title = "提醒与安全") {
+                SettingsCard(title = strings.sectionSecurityAndReminders) {
                     SettingsRow(
                         icon = Icons.Rounded.Lock,
-                        title = "每日提醒与应用锁",
+                        title = strings.securityAndRemindersTitle,
                         subtitle = "记账提醒、还款提醒与 PIN / 生物识别",
                         onClick = onOpenSecurityAndReminders
                     )
@@ -294,10 +294,10 @@ fun SettingsScreen(
             }
 
             item(key = "phase3_section") {
-                SettingsCard(title = "账本与同步") {
+                SettingsCard(title = strings.sectionLedgersAndCurrencies) {
                     SettingsRow(
                         icon = Icons.Rounded.Book,
-                        title = "账本管理（支持共享 AA）",
+                        title = strings.ledgersManagementTitle,
                         subtitle = "多账本切换、家庭/伴侣共享账本与成员结算",
                         onClick = onOpenLedgers
                     )
@@ -311,14 +311,14 @@ fun SettingsScreen(
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.FileUpload,
-                        title = "多平台账单导入",
+                        title = strings.billImportTitle,
                         subtitle = "支持微信/支付宝/Apple Card/银行 CSV、银行 PDF 与自定义模板",
                         onClick = onOpenBillImport
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.CloudSync,
-                        title = "WebDAV 云同步",
+                        title = strings.webDavTitle,
                         subtitle = "双向增量合并、坚果云/Nextcloud 与图片凭证同步",
                         onClick = onOpenWebDavSync
                     )
@@ -326,9 +326,9 @@ fun SettingsScreen(
                     SettingsRow(
                         icon = Icons.Rounded.NotificationsActive,
                         title = if (pendingAutoCaptureCount > 0) {
-                            "支付通知半自动记账（$pendingAutoCaptureCount 条待确认）"
+                            "${strings.autoBookkeepingTitle} ($pendingAutoCaptureCount)"
                         } else {
-                            "支付通知半自动记账"
+                            strings.autoBookkeepingTitle
                         },
                         subtitle = "本地识别微信/支付宝付款与收款通知，一键确认入账",
                         onClick = onOpenAutoBookkeeping
@@ -344,9 +344,9 @@ fun SettingsScreen(
                     ) {
                         Text(strings.themeModeTitle, style = MaterialTheme.typography.labelMedium, color = colors.subtleText)
                         val options = listOf(
-                            ThemeMode.SYSTEM to "跟随系统",
-                            ThemeMode.LIGHT to "浅色",
-                            ThemeMode.DARK to "深色"
+                            ThemeMode.SYSTEM to strings.themeSystem,
+                            ThemeMode.LIGHT to strings.themeLight,
+                            ThemeMode.DARK to strings.themeDark
                         )
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             options.forEachIndexed { idx, (mode, label) ->
@@ -381,11 +381,11 @@ fun SettingsScreen(
             }
 
             item(key = "backup_section") {
-                SettingsCard(title = "数据备份") {
+                SettingsCard(title = strings.sectionBackupAndExport) {
                     SettingsRow(
                         icon = Icons.Rounded.TableChart,
-                        title = "导出 CSV 账单",
-                        subtitle = "UTF-8 BOM 格式，适用于表格分析",
+                        title = strings.exportCsvTitle,
+                        subtitle = "UTF-8 BOM · CSV",
                         onClick = {
                             onSuppressAutoLock()
                             csvExportLauncher.launch("saifu_bills_${LocalDate.now()}.csv")
@@ -394,15 +394,15 @@ fun SettingsScreen(
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.CloudUpload,
-                        title = "导出 JSON 备份",
-                        subtitle = "全量数据快照（Schema v${BackupSnapshot.CURRENT_SCHEMA_VERSION}，可选 E2EE 加密）",
+                        title = strings.exportJsonTitle,
+                        subtitle = "Schema v${BackupSnapshot.CURRENT_SCHEMA_VERSION} · JSON / E2EE",
                         onClick = { showBackupExportDialog = true }
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.CloudDownload,
-                        title = "恢复 JSON 备份",
-                        subtitle = "从历史备份恢复全量数据（覆盖当前数据）",
+                        title = strings.restoreJsonTitle,
+                        subtitle = "Schema v1–v${BackupSnapshot.CURRENT_SCHEMA_VERSION} · JSON / E2EE",
                         onClick = {
                             onSuppressAutoLock()
                             jsonRestoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -412,17 +412,17 @@ fun SettingsScreen(
             }
 
             item(key = "demo_section") {
-                SettingsCard(title = "体验与重置") {
+                SettingsCard(title = strings.sectionDemoAndReset) {
                     SettingsRow(
                         icon = Icons.Rounded.AutoAwesome,
-                        title = "载入示例数据",
+                        title = strings.loadDemoDataTitle,
                         subtitle = "生成示例账单、分类、标签与分期计划",
                         onClick = { showDemoConfirm = true }
                     )
                     HorizontalDivider(modifier = Modifier.padding(start = 64.dp, end = 16.dp), color = colors.cardBorder.copy(alpha = 0.7f))
                     SettingsRow(
                         icon = Icons.Rounded.DeleteSweep,
-                        title = "清空账单与预算",
+                        title = strings.clearAllRecordsTitle,
                         subtitle = "保留分类与账户配置，重置余额至期初值",
                         onClick = { showClearConfirm = true }
                     )
@@ -437,10 +437,10 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text("Saifu 财簿 · v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+                        Text("${strings.appName} · v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "无广告、无开屏、离线优先的个人记账应用。",
+                            text = strings.aboutDescription,
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.subtleText
                         )
