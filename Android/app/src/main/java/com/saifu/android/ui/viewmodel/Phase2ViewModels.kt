@@ -14,6 +14,7 @@ import com.saifu.domain.model.RecurringRule
 import com.saifu.domain.model.ReimbursementStatus
 import com.saifu.domain.model.ReimbursementSummary
 import com.saifu.domain.model.Tag
+import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.TransactionDetail
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.repository.SaifuPreferences
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -97,7 +99,8 @@ data class RecurringTransactionsUiState(
 class RecurringTransactionsViewModel(
     private val repository: SaifuRepository,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
-    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) }
+    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) },
+    private val preferences: SaifuPreferences? = null
 ) : ViewModel() {
 
     private val messageFlow = MutableStateFlow<String?>(null)
@@ -178,8 +181,9 @@ class RecurringTransactionsViewModel(
         } else {
             initialNext.toString()
         }
-        val rule = RecurringRule(
+        val validationDraft = RecurringRule(
             id = existing?.id ?: 0L,
+            ledgerId = existing?.ledgerId ?: Transaction.DEFAULT_LEDGER_ID,
             name = name.trim(),
             type = type,
             amountCents = amountCents,
@@ -200,14 +204,17 @@ class RecurringTransactionsViewModel(
             createdAtEpochMs = existing?.createdAtEpochMs ?: 0L,
             updatedAtEpochMs = existing?.updatedAtEpochMs ?: 0L
         )
-        val validationError = RecurringScheduleCalculator.validateRule(rule)
+        val validationError = RecurringScheduleCalculator.validateRule(validationDraft)
         if (validationError != null) {
             messageFlow.value = validationError
             return
         }
         viewModelScope.launch {
             try {
-                repository.upsertRecurringRule(rule)
+                val targetLedgerId = existing?.ledgerId
+                    ?: preferences?.activeLedgerId?.first()
+                    ?: Transaction.DEFAULT_LEDGER_ID
+                repository.upsertRecurringRule(validationDraft.copy(ledgerId = targetLedgerId))
                 messageFlow.value = if (existing == null) "已创建周期记账规则" else "已更新周期记账规则"
                 onDone()
             } catch (e: Exception) {
@@ -390,7 +397,8 @@ data class InstallmentsUiState(
 class InstallmentsViewModel(
     private val repository: SaifuRepository,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
-    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) }
+    private val todayProvider: () -> LocalDate = { LocalDate.now(zoneId) },
+    private val preferences: SaifuPreferences? = null
 ) : ViewModel() {
 
     private val messageFlow = MutableStateFlow<String?>(null)
@@ -455,8 +463,9 @@ class InstallmentsViewModel(
         } else {
             parsedStart.toString()
         }
-        val plan = InstallmentPlan(
+        val draftPlan = InstallmentPlan(
             id = existing?.id ?: 0L,
+            ledgerId = existing?.ledgerId ?: Transaction.DEFAULT_LEDGER_ID,
             name = name.trim(),
             accountId = accountId,
             categoryId = categoryId,
@@ -472,14 +481,17 @@ class InstallmentsViewModel(
             createdAtEpochMs = existing?.createdAtEpochMs ?: 0L,
             updatedAtEpochMs = existing?.updatedAtEpochMs ?: 0L
         )
-        val err = InstallmentCalculator.validatePlan(plan)
+        val err = InstallmentCalculator.validatePlan(draftPlan)
         if (err != null) {
             messageFlow.value = err
             return
         }
         viewModelScope.launch {
             try {
-                repository.upsertInstallmentPlan(plan)
+                val targetLedgerId = existing?.ledgerId
+                    ?: preferences?.activeLedgerId?.first()
+                    ?: Transaction.DEFAULT_LEDGER_ID
+                repository.upsertInstallmentPlan(draftPlan.copy(ledgerId = targetLedgerId))
                 messageFlow.value = if (existing == null) "已创建分期计划" else "已更新分期计划"
                 onDone()
             } catch (e: Exception) {

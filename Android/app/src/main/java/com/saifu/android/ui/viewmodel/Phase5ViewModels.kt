@@ -406,23 +406,16 @@ class SharedLedgerViewModel(
     }
 
     /**
-     * Records a one-tap settlement transfer so member balances zero out cleanly without inflating expense/income totals.
+     * Records a one-tap settlement transfer so member balances zero out cleanly without inflating
+     * expense/income totals or mutating personal account balances (same-account AA settlement).
      */
     fun recordSettlement(transfer: SettlementTransfer) {
         val ledger = uiState.value.ledger ?: return
         viewModelScope.launch {
             val accounts = repository.observeAccounts(includeArchived = false).first()
-            if (accounts.size < 2) {
-                // BalanceDeltaCalculator requires accountId != toAccountId for TRANSFER; fallback or warn clearly
-                if (accounts.isEmpty()) {
-                    statusFlow.value = "请先创建至少两个账户用于记录结算转账" to true
-                    return@launch
-                }
-            }
-            val fromAcc = accounts.first()
-            val toAcc = accounts.getOrNull(1) ?: fromAcc
-            if (fromAcc.id == toAcc.id) {
-                statusFlow.value = "结算转账需要至少 2 个不同账户（或可在账单页手动记录）" to true
+            val anchorAcc = accounts.firstOrNull()
+            if (anchorAcc == null) {
+                statusFlow.value = "请先创建至少一个账户后再记录成员结算" to true
                 return@launch
             }
             val now = System.currentTimeMillis()
@@ -431,8 +424,8 @@ class SharedLedgerViewModel(
                 type = TransactionType.TRANSFER,
                 amountCents = transfer.amountCents,
                 currencyCode = transfer.currencyCode,
-                accountId = fromAcc.id,
-                toAccountId = toAcc.id,
+                accountId = anchorAcc.id,
+                toAccountId = anchorAcc.id,
                 occurredAtEpochMs = now,
                 note = "成员结算：${transfer.fromMember.name} → ${transfer.toMember.name}",
                 paidByMemberId = transfer.fromMember.id,
@@ -448,35 +441,41 @@ class SharedLedgerViewModel(
 
     fun syncSharedRoom() {
         val ledger = uiState.value.ledger ?: return
+        if (isSyncingFlow.value) return
         if (!ledger.isShared || ledger.sharedRoomCode.isNullOrBlank()) {
             statusFlow.value = "请先为共享账本设置房间码" to true
             return
         }
         viewModelScope.launch {
             isSyncingFlow.value = true
-            val config = preferences.webDavConfig.first()
-            val result = WebDavSyncClient.syncSharedLedgerRoom(
-                config = config,
-                ledger = ledger,
-                repository = repository,
-                preferences = preferences
-            )
-            statusFlow.value = result.fold(
-                onSuccess = { report ->
-                    val encTag = if (report.encrypted) "（E2EE 加密）" else ""
-                    val msg = if (report.remoteCreatedFresh) {
-                        "已创建共享房间「${report.roomCode}」$encTag：${report.memberCount} 名成员，${report.transactionCount} 笔账单"
-                    } else {
-                        val s = report.mergeSummary
-                        "共享房间「${report.roomCode}」同步完成$encTag：新增 ${s.addedFromRemoteCount}、更新 ${s.updatedFromRemoteCount}、删除 ${s.deletedByTombstoneCount}"
+            try {
+                val config = preferences.webDavConfig.first()
+                val result = WebDavSyncClient.syncSharedLedgerRoom(
+                    config = config,
+                    ledger = ledger,
+                    repository = repository,
+                    preferences = preferences
+                )
+                statusFlow.value = result.fold(
+                    onSuccess = { report ->
+                        val encTag = if (report.encrypted) "（E2EE 加密）" else ""
+                        val msg = if (report.remoteCreatedFresh) {
+                            "已创建共享房间「${report.roomCode}」$encTag：${report.memberCount} 名成员，${report.transactionCount} 笔账单"
+                        } else {
+                            val s = report.mergeSummary
+                            "共享房间「${report.roomCode}」同步完成$encTag：新增 ${s.addedFromRemoteCount}、更新 ${s.updatedFromRemoteCount}、删除 ${s.deletedByTombstoneCount}"
+                        }
+                        msg to false
+                    },
+                    onFailure = { e ->
+                        (e.message ?: "共享房间同步失败") to true
                     }
-                    msg to false
-                },
-                onFailure = { e ->
-                    (e.message ?: "共享房间同步失败") to true
-                }
-            )
-            isSyncingFlow.value = false
+                )
+            } catch (e: Exception) {
+                statusFlow.value = (e.message ?: "共享房间同步失败") to true
+            } finally {
+                isSyncingFlow.value = false
+            }
         }
     }
 

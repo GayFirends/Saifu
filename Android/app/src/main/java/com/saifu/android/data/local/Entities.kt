@@ -104,7 +104,8 @@ data class TagEntity(
 data class SyncTombstoneEntity(
     val entityType: String,
     val entityKey: String,
-    val deletedAtEpochMs: Long
+    val deletedAtEpochMs: Long,
+    val ledgerId: Long? = null
 )
 
 @Entity(
@@ -226,7 +227,10 @@ data class CurrencyRateEntity(
 
 @Entity(
     tableName = "budgets",
-    indices = [Index(value = ["yearMonth", "categoryId"])]
+    indices = [
+        Index(value = ["yearMonth", "categoryId"]),
+        Index(value = ["ledgerId", "yearMonth", "categoryId"])
+    ]
 )
 data class BudgetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -373,14 +377,16 @@ fun SyncTombstoneEntity.toDomain(): SyncTombstone? {
     return SyncTombstone(
         entityType = parsed,
         entityKey = entityKey,
-        deletedAtEpochMs = deletedAtEpochMs
+        deletedAtEpochMs = deletedAtEpochMs,
+        ledgerId = ledgerId
     )
 }
 
 fun SyncTombstone.toEntity(): SyncTombstoneEntity = SyncTombstoneEntity(
     entityType = entityType.name,
     entityKey = entityKey,
-    deletedAtEpochMs = deletedAtEpochMs
+    deletedAtEpochMs = deletedAtEpochMs,
+    ledgerId = ledgerId
 )
 
 fun TransactionEntity.toDomain(): Transaction = Transaction(

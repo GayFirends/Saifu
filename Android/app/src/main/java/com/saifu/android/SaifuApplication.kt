@@ -24,6 +24,8 @@ class SaifuApplication : Application() {
         SaifuWorkScheduler.ensureBackgroundWorkersScheduled(this)
 
         appScope.launch {
+            container.themePreferences.migrateLegacyPlaintextSecretsIfNeeded()
+
             val nowMs = System.currentTimeMillis()
             val today = LocalDate.now()
             container.repository.ensureDefaultSeedData(nowMs)
@@ -34,12 +36,22 @@ class SaifuApplication : Application() {
             if (reminderEnabled) {
                 val h = container.themePreferences.dailyReminderHour.first()
                 val m = container.themePreferences.dailyReminderMinute.first()
-                SaifuWorkScheduler.scheduleDailyReminder(this@SaifuApplication, true, h, m)
+                SaifuWorkScheduler.scheduleDailyReminder(
+                    context = this@SaifuApplication,
+                    enabled = true,
+                    hour = h,
+                    minute = m,
+                    keepExisting = true
+                )
             }
 
             val autoRefreshFx = container.themePreferences.autoRefreshExchangeRates.first()
             if (autoRefreshFx) {
-                SaifuWorkScheduler.scheduleExchangeRateAutoRefresh(this@SaifuApplication, true)
+                SaifuWorkScheduler.scheduleExchangeRateAutoRefresh(
+                    context = this@SaifuApplication,
+                    enabled = true,
+                    keepExisting = true
+                )
             }
         }
     }

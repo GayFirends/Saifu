@@ -23,7 +23,10 @@ interface SaifuRepository {
     fun observeTags(includeArchived: Boolean = false): Flow<List<Tag>>
     fun observeAllTransactions(): Flow<List<Transaction>>
     fun observeTransactionsInRange(startEpochMs: Long, endExclusiveEpochMs: Long): Flow<List<Transaction>>
-    fun observeBudgetsForMonth(yearMonth: String): Flow<List<Budget>>
+    fun observeBudgetsForMonth(
+        yearMonth: String,
+        ledgerId: Long = Transaction.DEFAULT_LEDGER_ID
+    ): Flow<List<Budget>>
     fun observeAllBudgets(): Flow<List<Budget>>
     fun observeRecurringRules(): Flow<List<RecurringRule>>
     fun observeInstallmentPlans(): Flow<List<InstallmentPlan>>
@@ -71,8 +74,16 @@ interface SaifuRepository {
 
     suspend fun upsertBudget(budget: Budget): Long
     suspend fun deleteBudget(budgetId: Long)
-    suspend fun clearBudgetForPeriod(yearMonth: String, categoryId: Long?)
-    suspend fun resetBudgetOverride(yearMonth: String, categoryId: Long?)
+    suspend fun clearBudgetForPeriod(
+        yearMonth: String,
+        categoryId: Long?,
+        ledgerId: Long = Transaction.DEFAULT_LEDGER_ID
+    )
+    suspend fun resetBudgetOverride(
+        yearMonth: String,
+        categoryId: Long?,
+        ledgerId: Long = Transaction.DEFAULT_LEDGER_ID
+    )
 
     // Phase 2: Recurring rules
     suspend fun upsertRecurringRule(rule: RecurringRule): Long

@@ -1,6 +1,8 @@
 package com.saifu.android
 
 import com.saifu.android.system.AppLockController
+import com.saifu.android.system.AttachmentStorage
+import com.saifu.android.system.WebDavSyncClient
 import com.saifu.android.ui.viewmodel.AddEditTransactionViewModel
 import com.saifu.android.ui.viewmodel.BillImportViewModel
 import com.saifu.android.ui.viewmodel.BudgetViewModel
@@ -639,12 +641,165 @@ class BookkeepingFlowViewModelTest {
         assertEquals(alice.id, transfer.toMember.id)
         assertEquals(10_000L, transfer.amountCents)
 
-        // One-tap settlement zeroes out settlements
+        // One-tap settlement zeroes out settlements WITHOUT altering personal account balances
+        val balancesBefore = fakeRepo.accounts.value.associate { it.id to it.balanceCents }
         sharedVm.recordSettlement(transfer)
         advanceUntilIdle()
         assertTrue(sharedVm.uiState.value.settlements.isEmpty())
         assertTrue(sharedVm.uiState.value.balances.all { it.netBalanceCents == 0L })
+        assertEquals(balancesBefore, fakeRepo.accounts.value.associate { it.id to it.balanceCents })
         job.cancel()
+    }
+
+    @Test
+    fun `budgets isolate across ledgers and convert multi-currency expenses into ledger base currency`() = runTest {
+        val zone = ZoneOffset.UTC
+        val fixedToday = LocalDate.of(2026, 12, 15)
+        val noonMs = fixedToday.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        fakeRepo.ensureDefaultSeedData(noonMs)
+        fakeRepo.upsertCurrencyRate(CurrencyRate("USD", "美元", "$", rateToCny = 7.2))
+
+        val tripLedgerId = fakeRepo.upsertLedger(
+            Ledger(name = "美国出差", baseCurrencyCode = "CNY", sortOrder = 2)
+        )
+
+        val budgetVm = BudgetViewModel(fakeRepo, fakePrefs, zoneId = zone, todayProvider = { fixedToday })
+        val ledgerVm = LedgerViewModel(fakeRepo, fakePrefs, zoneId = zone, todayProvider = { fixedToday })
+        val budgetJob = backgroundScope.launch { budgetVm.uiState.collect {} }
+        val ledgerJob = backgroundScope.launch { ledgerVm.uiState.collect {} }
+        advanceUntilIdle()
+
+        // Default ledger (1) gets ¥1,000 budget and ¥100 CNY expense
+        budgetVm.saveBudget(null, 100_000L)
+        fakeRepo.addTransaction(
+            Transaction(
+                ledgerId = 1L,
+                type = TransactionType.EXPENSE,
+                amountCents = 10_000L,
+                currencyCode = "CNY",
+                categoryId = 1L,
+                accountId = 1L,
+                occurredAtEpochMs = noonMs
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(100_000L, budgetVm.uiState.value.totalBudgetProgress?.budget?.limitCents)
+        assertEquals(10_000L, budgetVm.uiState.value.totalBudgetProgress?.spentCents)
+
+        // Switch to Trip ledger: must NOT inherit Ledger 1's budget or spending
+        fakePrefs.setActiveLedgerId(tripLedgerId)
+        advanceUntilIdle()
+        assertNull(budgetVm.uiState.value.totalBudgetProgress)
+        assertNull(ledgerVm.uiState.value.totalBudgetProgress)
+
+        // Set ¥2,000 budget on Trip ledger and add $100 USD expense (= ¥720)
+        budgetVm.saveBudget(null, 200_000L)
+        fakeRepo.addTransaction(
+            Transaction(
+                ledgerId = tripLedgerId,
+                type = TransactionType.EXPENSE,
+                amountCents = 10_000L,
+                currencyCode = "USD",
+                categoryId = 1L,
+                accountId = 1L,
+                occurredAtEpochMs = noonMs
+            )
+        )
+        advanceUntilIdle()
+        assertEquals(200_000L, budgetVm.uiState.value.totalBudgetProgress?.budget?.limitCents)
+        assertEquals(72_000L, budgetVm.uiState.value.totalBudgetProgress?.spentCents)
+        assertEquals(72_000L, ledgerVm.uiState.value.totalBudgetProgress?.spentCents)
+        assertEquals(72_000L, ledgerVm.uiState.value.summary.totalExpenseCents)
+
+        // Clearing Trip ledger budget must leave Default ledger budget intact
+        budgetVm.clearBudget(null)
+        advanceUntilIdle()
+        assertNull(budgetVm.uiState.value.totalBudgetProgress)
+
+        fakePrefs.setActiveLedgerId(1L)
+        advanceUntilIdle()
+        assertEquals(100_000L, budgetVm.uiState.value.totalBudgetProgress?.budget?.limitCents)
+        assertEquals(10_000L, budgetVm.uiState.value.totalBudgetProgress?.spentCents)
+
+        budgetJob.cancel()
+        ledgerJob.cancel()
+    }
+
+    @Test
+    fun `recurring rules and installment plans inherit active ledger id when created`() = runTest {
+        fakeRepo.ensureDefaultSeedData(1_000L)
+        val secondLedgerId = fakeRepo.upsertLedger(Ledger(name = "副业账本", sortOrder = 2))
+        fakePrefs.setActiveLedgerId(secondLedgerId)
+
+        val recurringVm = RecurringTransactionsViewModel(
+            repository = fakeRepo,
+            zoneId = ZoneOffset.UTC,
+            todayProvider = { LocalDate.of(2026, 12, 1) },
+            preferences = fakePrefs
+        )
+        val installmentVm = InstallmentsViewModel(
+            repository = fakeRepo,
+            zoneId = ZoneOffset.UTC,
+            todayProvider = { LocalDate.of(2026, 12, 1) },
+            preferences = fakePrefs
+        )
+
+        recurringVm.saveRule(
+            existing = null,
+            name = "云服务器月租",
+            type = TransactionType.EXPENSE,
+            amountCents = 9_900L,
+            categoryId = 1L,
+            accountId = 1L,
+            toAccountId = null,
+            note = "",
+            tagIds = emptyList(),
+            frequency = RecurrenceFrequency.MONTHLY,
+            interval = 1,
+            dayOfMonth = 1,
+            dayOfWeek = null,
+            startDateIso = "2026-12-01",
+            endDateIso = null,
+            isEnabled = true
+        )
+        installmentVm.savePlan(
+            existing = null,
+            name = "开发机分期",
+            accountId = 1L,
+            categoryId = 1L,
+            totalPrincipalCents = 1_200_000L,
+            totalPeriods = 12,
+            feePerPeriodCents = 0L,
+            startDateIso = "2026-12-01",
+            autoPost = true,
+            note = ""
+        )
+        advanceUntilIdle()
+
+        assertEquals(secondLedgerId, fakeRepo.recurringRules.value.single().ledgerId)
+        assertEquals(secondLedgerId, fakeRepo.installmentPlans.value.single().ledgerId)
+    }
+
+    @Test
+    fun `webdav url builder encodes spaces CJK and special characters and attachment hash rejects traversal`() {
+        val cfg = WebDavConfig(
+            serverUrl = "https://dav.example.com/dav/",
+            remoteFolder = "Saifu 备份/2026 #1"
+        )
+        val built = WebDavSyncClient.buildDavUrl(
+            config = cfg,
+            extraSegments = listOf("attachments", "a".repeat(64) + ".jpg.enc"),
+            trailingSlash = false
+        ).toString()
+        assertTrue(built.contains("Saifu%20"))
+        assertTrue(built.contains("2026%20%231"))
+        assertTrue(built.endsWith("/attachments/${"a".repeat(64)}.jpg.enc"))
+
+        val validHash = "0123456789abcdef".repeat(4)
+        assertEquals(validHash, AttachmentStorage.normalizeValidatedHash(validHash.uppercase()))
+        assertNull(AttachmentStorage.normalizeValidatedHash("../etc/passwd"))
+        assertNull(AttachmentStorage.normalizeValidatedHash("not-a-sha256"))
+        assertNull(AttachmentStorage.normalizeValidatedHash("a".repeat(63)))
     }
 
     @Test
@@ -707,8 +862,8 @@ private class FakeSaifuRepository : SaifuRepository {
     override fun observeTransactionsInRange(startEpochMs: Long, endExclusiveEpochMs: Long): Flow<List<Transaction>> =
         transactions.map { list -> list.filter { it.occurredAtEpochMs in startEpochMs until endExclusiveEpochMs } }
 
-    override fun observeBudgetsForMonth(yearMonth: String): Flow<List<Budget>> =
-        budgets.map { list -> list.filter { it.yearMonth == yearMonth } }
+    override fun observeBudgetsForMonth(yearMonth: String, ledgerId: Long): Flow<List<Budget>> =
+        budgets.map { list -> list.filter { it.ledgerId == ledgerId && it.yearMonth == yearMonth } }
 
     override fun observeAllBudgets(): Flow<List<Budget>> = budgets
 
@@ -857,7 +1012,9 @@ private class FakeSaifuRepository : SaifuRepository {
     }
 
     override suspend fun upsertBudget(budget: Budget): Long {
-        val existing = budgets.value.find { it.yearMonth == budget.yearMonth && it.categoryId == budget.categoryId }
+        val existing = budgets.value.find {
+            it.ledgerId == budget.ledgerId && it.yearMonth == budget.yearMonth && it.categoryId == budget.categoryId
+        }
         val id = existing?.id ?: if (budget.id == 0L) ++nextId else budget.id
         val saved = budget.copy(id = id)
         budgets.value = if (existing != null) budgets.value.map { if (it.id == id) saved else it } else budgets.value + saved
@@ -868,15 +1025,18 @@ private class FakeSaifuRepository : SaifuRepository {
         budgets.value = budgets.value.filterNot { it.id == budgetId }
     }
 
-    override suspend fun clearBudgetForPeriod(yearMonth: String, categoryId: Long?) {
+    override suspend fun clearBudgetForPeriod(yearMonth: String, categoryId: Long?, ledgerId: Long) {
         val earlier = budgets.value
-            .filter { it.categoryId == categoryId && it.yearMonth < yearMonth }
+            .filter { it.ledgerId == ledgerId && it.categoryId == categoryId && it.yearMonth < yearMonth }
             .sortedBy { it.yearMonth }
             .lastOrNull()
-        val existing = budgets.value.find { it.yearMonth == yearMonth && it.categoryId == categoryId }
+        val existing = budgets.value.find {
+            it.ledgerId == ledgerId && it.yearMonth == yearMonth && it.categoryId == categoryId
+        }
         if (earlier != null && earlier.limitCents > 0L) {
             val tombstone = Budget(
                 id = existing?.id ?: ++nextId,
+                ledgerId = ledgerId,
                 yearMonth = yearMonth,
                 categoryId = categoryId,
                 limitCents = 0L
@@ -887,12 +1047,16 @@ private class FakeSaifuRepository : SaifuRepository {
                 budgets.value + tombstone
             }
         } else {
-            budgets.value = budgets.value.filterNot { it.yearMonth == yearMonth && it.categoryId == categoryId }
+            budgets.value = budgets.value.filterNot {
+                it.ledgerId == ledgerId && it.yearMonth == yearMonth && it.categoryId == categoryId
+            }
         }
     }
 
-    override suspend fun resetBudgetOverride(yearMonth: String, categoryId: Long?) {
-        budgets.value = budgets.value.filterNot { it.yearMonth == yearMonth && it.categoryId == categoryId }
+    override suspend fun resetBudgetOverride(yearMonth: String, categoryId: Long?, ledgerId: Long) {
+        budgets.value = budgets.value.filterNot {
+            it.ledgerId == ledgerId && it.yearMonth == yearMonth && it.categoryId == categoryId
+        }
     }
 
     override suspend fun upsertRecurringRule(rule: RecurringRule): Long {

@@ -141,8 +141,8 @@ interface TransactionDao {
 
 @Dao
 interface BudgetDao {
-    @Query("SELECT * FROM budgets WHERE yearMonth = :yearMonth ORDER BY categoryId ASC")
-    fun observeForMonth(yearMonth: String): Flow<List<BudgetEntity>>
+    @Query("SELECT * FROM budgets WHERE ledgerId = :ledgerId AND yearMonth = :yearMonth ORDER BY categoryId ASC")
+    fun observeForMonth(ledgerId: Long, yearMonth: String): Flow<List<BudgetEntity>>
 
     @Query("SELECT * FROM budgets ORDER BY yearMonth ASC, categoryId ASC, id ASC")
     fun observeAll(): Flow<List<BudgetEntity>>
@@ -150,23 +150,23 @@ interface BudgetDao {
     @Query("SELECT * FROM budgets ORDER BY yearMonth DESC, categoryId ASC")
     suspend fun getAllOnce(): List<BudgetEntity>
 
-    @Query("SELECT * FROM budgets WHERE yearMonth = :yearMonth AND categoryId IS NULL LIMIT 1")
-    suspend fun findTotalBudget(yearMonth: String): BudgetEntity?
+    @Query("SELECT * FROM budgets WHERE ledgerId = :ledgerId AND yearMonth = :yearMonth AND categoryId IS NULL LIMIT 1")
+    suspend fun findTotalBudget(ledgerId: Long, yearMonth: String): BudgetEntity?
 
-    @Query("SELECT * FROM budgets WHERE yearMonth = :yearMonth AND categoryId = :categoryId LIMIT 1")
-    suspend fun findCategoryBudget(yearMonth: String, categoryId: Long): BudgetEntity?
-
-    @Query(
-        "SELECT * FROM budgets WHERE yearMonth < :yearMonth AND categoryId IS NULL " +
-            "ORDER BY yearMonth DESC, updatedAtEpochMs DESC, id DESC LIMIT 1"
-    )
-    suspend fun findLatestTotalBudgetBefore(yearMonth: String): BudgetEntity?
+    @Query("SELECT * FROM budgets WHERE ledgerId = :ledgerId AND yearMonth = :yearMonth AND categoryId = :categoryId LIMIT 1")
+    suspend fun findCategoryBudget(ledgerId: Long, yearMonth: String, categoryId: Long): BudgetEntity?
 
     @Query(
-        "SELECT * FROM budgets WHERE yearMonth < :yearMonth AND categoryId = :categoryId " +
+        "SELECT * FROM budgets WHERE ledgerId = :ledgerId AND yearMonth < :yearMonth AND categoryId IS NULL " +
             "ORDER BY yearMonth DESC, updatedAtEpochMs DESC, id DESC LIMIT 1"
     )
-    suspend fun findLatestCategoryBudgetBefore(yearMonth: String, categoryId: Long): BudgetEntity?
+    suspend fun findLatestTotalBudgetBefore(ledgerId: Long, yearMonth: String): BudgetEntity?
+
+    @Query(
+        "SELECT * FROM budgets WHERE ledgerId = :ledgerId AND yearMonth < :yearMonth AND categoryId = :categoryId " +
+            "ORDER BY yearMonth DESC, updatedAtEpochMs DESC, id DESC LIMIT 1"
+    )
+    suspend fun findLatestCategoryBudgetBefore(ledgerId: Long, yearMonth: String, categoryId: Long): BudgetEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: BudgetEntity): Long
@@ -177,11 +177,11 @@ interface BudgetDao {
     @Query("DELETE FROM budgets WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    @Query("DELETE FROM budgets WHERE yearMonth = :yearMonth AND categoryId IS NULL")
-    suspend fun deleteTotalBudget(yearMonth: String)
+    @Query("DELETE FROM budgets WHERE ledgerId = :ledgerId AND yearMonth = :yearMonth AND categoryId IS NULL")
+    suspend fun deleteTotalBudget(ledgerId: Long, yearMonth: String)
 
-    @Query("DELETE FROM budgets WHERE yearMonth = :yearMonth AND categoryId = :categoryId")
-    suspend fun deleteCategoryBudget(yearMonth: String, categoryId: Long)
+    @Query("DELETE FROM budgets WHERE ledgerId = :ledgerId AND yearMonth = :yearMonth AND categoryId = :categoryId")
+    suspend fun deleteCategoryBudget(ledgerId: Long, yearMonth: String, categoryId: Long)
 
     @Query("DELETE FROM budgets")
     suspend fun deleteAll()

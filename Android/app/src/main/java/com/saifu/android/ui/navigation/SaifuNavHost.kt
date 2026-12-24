@@ -417,7 +417,12 @@ fun SaifuAppRoot(
 
             composable(Routes.RECURRING) {
                 val vm: RecurringTransactionsViewModel = viewModel(
-                    factory = viewModelFactory { RecurringTransactionsViewModel(container.repository) }
+                    factory = viewModelFactory {
+                        RecurringTransactionsViewModel(
+                            repository = container.repository,
+                            preferences = container.themePreferences
+                        )
+                    }
                 )
                 RecurringTransactionsScreen(
                     viewModel = vm,
@@ -438,7 +443,12 @@ fun SaifuAppRoot(
 
             composable(Routes.INSTALLMENTS) {
                 val vm: InstallmentsViewModel = viewModel(
-                    factory = viewModelFactory { InstallmentsViewModel(container.repository) }
+                    factory = viewModelFactory {
+                        InstallmentsViewModel(
+                            repository = container.repository,
+                            preferences = container.themePreferences
+                        )
+                    }
                 )
                 InstallmentsScreen(
                     viewModel = vm,

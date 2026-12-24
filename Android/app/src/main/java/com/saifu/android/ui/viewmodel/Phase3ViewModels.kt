@@ -626,15 +626,21 @@ class WebDavSyncViewModel(
     }
 
     fun testConnection(config: WebDavConfig) {
+        if (isBusyFlow.value) return
         viewModelScope.launch {
             isBusyFlow.value = true
-            preferences.saveWebDavConfig(config)
-            val result = WebDavSyncClient.testConnection(config)
-            statusFlow.value = result.fold(
-                onSuccess = { msg -> msg to false },
-                onFailure = { e -> (e.message ?: "连接失败") to true }
-            )
-            isBusyFlow.value = false
+            try {
+                preferences.saveWebDavConfig(config)
+                val result = WebDavSyncClient.testConnection(config)
+                statusFlow.value = result.fold(
+                    onSuccess = { msg -> msg to false },
+                    onFailure = { e -> (e.message ?: "连接失败") to true }
+                )
+            } catch (e: Exception) {
+                statusFlow.value = (e.message ?: "连接失败") to true
+            } finally {
+                isBusyFlow.value = false
+            }
         }
     }
 
@@ -642,6 +648,7 @@ class WebDavSyncViewModel(
      * Phase 4.1 recommended bidirectional incremental merge sync (LWW + Tombstones + SHA-256 attachments).
      */
     fun syncIncremental(config: WebDavConfig) {
+        if (isBusyFlow.value) return
         val storage = attachmentStorage
         if (storage == null) {
             pushToCloud(config)
@@ -649,62 +656,63 @@ class WebDavSyncViewModel(
         }
         viewModelScope.launch {
             isBusyFlow.value = true
-            preferences.saveWebDavConfig(config)
-            val result = WebDavSyncClient.syncIncremental(
-                config = config,
-                repository = repository,
-                preferences = preferences,
-                attachmentStorage = storage
-            )
-            statusFlow.value = result.fold(
-                onSuccess = { report ->
-                    val e2eeTag = if (report.encrypted) " · E2EE 已加密" else ""
-                    val detail = if (report.remoteCreatedFresh) {
-                        "已首次同步至云端（Schema v5$e2eeTag，${report.mergedTransactionCount} 笔流水，上传附件 ${report.uploadedAttachments} 张）"
-                    } else {
-                        val s = report.mergeSummary
-                        "双向合并同步完成（Schema v5$e2eeTag）：共 ${report.mergedTransactionCount} 笔流水（新增 ${s.addedFromRemoteCount}、更新 ${s.updatedFromRemoteCount}、删除 ${s.deletedByTombstoneCount}），附件 ↑${report.uploadedAttachments} / ↓${report.downloadedAttachments}"
+            try {
+                preferences.saveWebDavConfig(config)
+                val result = WebDavSyncClient.syncIncremental(
+                    config = config,
+                    repository = repository,
+                    preferences = preferences,
+                    attachmentStorage = storage
+                )
+                statusFlow.value = result.fold(
+                    onSuccess = { report ->
+                        val e2eeTag = if (report.encrypted) " · E2EE 已加密" else ""
+                        val detail = if (report.remoteCreatedFresh) {
+                            "已首次同步至云端（Schema v5$e2eeTag，${report.mergedTransactionCount} 笔流水，上传附件 ${report.uploadedAttachments} 张）"
+                        } else {
+                            val s = report.mergeSummary
+                            "双向合并同步完成（Schema v5$e2eeTag）：共 ${report.mergedTransactionCount} 笔流水（新增 ${s.addedFromRemoteCount}、更新 ${s.updatedFromRemoteCount}、删除 ${s.deletedByTombstoneCount}），附件 ↑${report.uploadedAttachments} / ↓${report.downloadedAttachments}"
+                        }
+                        detail to false
+                    },
+                    onFailure = { e ->
+                        (e.message ?: "双向增量同步失败") to true
                     }
-                    detail to false
-                },
-                onFailure = { e ->
-                    (e.message ?: "双向增量同步失败") to true
-                }
-            )
-            isBusyFlow.value = false
+                )
+            } catch (e: Exception) {
+                statusFlow.value = (e.message ?: "双向增量同步失败") to true
+            } finally {
+                isBusyFlow.value = false
+            }
         }
     }
 
     fun pushToCloud(config: WebDavConfig) {
+        if (isBusyFlow.value) return
         viewModelScope.launch {
             isBusyFlow.value = true
-            preferences.saveWebDavConfig(config)
             try {
-                val now = System.currentTimeMillis()
-                val startDay = preferences.budgetStartDay.first()
-                val rawSnapshot = repository.createBackupSnapshot(now).copy(budgetStartDay = startDay)
-                val snapshot = attachmentStorage?.prepareSnapshotWithAttachments(rawSnapshot) ?: rawSnapshot
-                var uploadedAttachments = 0
-                if (config.syncAttachments && attachmentStorage != null) {
-                    for (item in snapshot.attachments) {
-                        val bytes = attachmentStorage.readAttachmentBytesByHash(item.sha256) ?: continue
-                        if (WebDavSyncClient.uploadAttachmentBytes(config, item.sha256, bytes).getOrDefault(false)) {
-                            uploadedAttachments++
+                preferences.saveWebDavConfig(config)
+                WebDavSyncClient.withSyncLock {
+                    val now = System.currentTimeMillis()
+                    val startDay = preferences.budgetStartDay.first()
+                    val rawSnapshot = repository.createBackupSnapshot(now).copy(budgetStartDay = startDay)
+                    val snapshot = attachmentStorage?.prepareSnapshotWithAttachments(rawSnapshot) ?: rawSnapshot
+                    var uploadedAttachments = 0
+                    if (config.syncAttachments && attachmentStorage != null && snapshot.attachments.isNotEmpty()) {
+                        for ((idx, item) in snapshot.attachments.withIndex()) {
+                            val bytes = attachmentStorage.readAttachmentBytesByHash(item.sha256) ?: continue
+                            if (WebDavSyncClient.uploadAttachmentBytes(config, item.sha256, bytes, ensureDir = idx == 0).getOrThrow()) {
+                                uploadedAttachments++
+                            }
                         }
                     }
+                    val rawJson = WebDavSyncClient.encodeSnapshotForUpload(snapshot, config, now).getOrThrow()
+                    WebDavSyncClient.uploadBackupJson(config, rawJson).getOrThrow()
+                    preferences.updateWebDavLastSync(now)
+                    val e2eeTag = if (config.isE2eeReady) " · E2EE 已加密" else ""
+                    statusFlow.value = "已强制推送至云端（Schema v5$e2eeTag，${snapshot.transactions.size} 笔流水，新上传附件 $uploadedAttachments 张）" to false
                 }
-                val rawJson = WebDavSyncClient.encodeSnapshotForUpload(snapshot, config, now).getOrThrow()
-                val uploadResult = WebDavSyncClient.uploadBackupJson(config, rawJson)
-                uploadResult.fold(
-                    onSuccess = {
-                        preferences.updateWebDavLastSync(now)
-                        val e2eeTag = if (config.isE2eeReady) " · E2EE 已加密" else ""
-                        statusFlow.value = "已强制推送至云端（Schema v5$e2eeTag，${snapshot.transactions.size} 笔流水，新上传附件 $uploadedAttachments 张）" to false
-                    },
-                    onFailure = { e ->
-                        statusFlow.value = (e.message ?: "上传失败") to true
-                    }
-                )
             } catch (e: Exception) {
                 statusFlow.value = (e.message ?: "上传失败") to true
             } finally {
@@ -714,48 +722,42 @@ class WebDavSyncViewModel(
     }
 
     fun pullFromCloud(config: WebDavConfig) {
+        if (isBusyFlow.value) return
         viewModelScope.launch {
             isBusyFlow.value = true
-            preferences.saveWebDavConfig(config)
-            val downloadResult = WebDavSyncClient.downloadBackupJson(config)
-            downloadResult.fold(
-                onSuccess = { rawJson ->
+            try {
+                preferences.saveWebDavConfig(config)
+                WebDavSyncClient.withSyncLock {
+                    val rawJson = WebDavSyncClient.downloadBackupJson(config).getOrThrow()
                     val wasEncrypted = SnapshotCryptoCodec.isEncryptedEnvelope(rawJson)
-                    val decoded = WebDavSyncClient.decodeDownloadedSnapshot(rawJson, config)
-                    decoded.fold(
-                        onSuccess = { snapshot ->
-                            var downloadedAttachments = 0
-                            if (config.syncAttachments && attachmentStorage != null) {
-                                val hashes = snapshot.transactions
-                                    .flatMap { it.attachmentPaths }
-                                    .mapNotNull { com.saifu.domain.usecase.SnapshotMerger.extractAttachmentHash(it) }
-                                    .toSet()
-                                for (hash in hashes) {
-                                    if (!attachmentStorage.hasLocalAttachment(hash)) {
-                                        val bytes = WebDavSyncClient.downloadAttachmentBytes(config, hash).getOrNull()
-                                        if (bytes != null) {
-                                            attachmentStorage.saveDownloadedAttachment(hash, bytes)
-                                            downloadedAttachments++
-                                        }
-                                    }
+                    val snapshot = WebDavSyncClient.decodeDownloadedSnapshot(rawJson, config).getOrThrow()
+                    var downloadedAttachments = 0
+                    if (config.syncAttachments && attachmentStorage != null) {
+                        val hashes = snapshot.transactions
+                            .flatMap { it.attachmentPaths }
+                            .mapNotNull { com.saifu.domain.usecase.SnapshotMerger.extractAttachmentHash(it) }
+                            .toSet()
+                        for (hash in hashes) {
+                            if (!attachmentStorage.hasLocalAttachment(hash)) {
+                                val bytes = WebDavSyncClient.downloadAttachmentBytes(config, hash).getOrThrow()
+                                if (bytes != null) {
+                                    attachmentStorage.saveDownloadedAttachment(hash, bytes)
+                                    downloadedAttachments++
                                 }
                             }
-                            repository.restoreBackupSnapshot(snapshot)
-                            preferences.setBudgetStartDay(snapshot.budgetStartDay)
-                            preferences.updateWebDavLastSync(System.currentTimeMillis())
-                            val e2eeTag = if (wasEncrypted) " · E2EE 已解密" else ""
-                            statusFlow.value = "已从云端覆盖恢复（${snapshot.transactions.size} 笔流水，Schema v${snapshot.schemaVersion}$e2eeTag，下载附件 $downloadedAttachments 张）" to false
-                        },
-                        onFailure = { e ->
-                            statusFlow.value = "云端备份解析失败：${e.message}" to true
                         }
-                    )
-                },
-                onFailure = { e ->
-                    statusFlow.value = (e.message ?: "拉取失败") to true
+                    }
+                    repository.restoreBackupSnapshot(snapshot)
+                    preferences.setBudgetStartDay(snapshot.budgetStartDay)
+                    preferences.updateWebDavLastSync(System.currentTimeMillis())
+                    val e2eeTag = if (wasEncrypted) " · E2EE 已解密" else ""
+                    statusFlow.value = "已从云端覆盖恢复（${snapshot.transactions.size} 笔流水，Schema v${snapshot.schemaVersion}$e2eeTag，下载附件 $downloadedAttachments 张）" to false
                 }
-            )
-            isBusyFlow.value = false
+            } catch (e: Exception) {
+                statusFlow.value = (e.message ?: "拉取失败") to true
+            } finally {
+                isBusyFlow.value = false
+            }
         }
     }
 }

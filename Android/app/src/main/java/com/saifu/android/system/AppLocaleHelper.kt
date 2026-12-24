@@ -10,6 +10,8 @@ import java.util.Locale
 
 object AppLocaleHelper {
 
+    private val initialSystemLocale: Locale = Locale.getDefault()
+
     fun toLocale(language: AppLanguage): Locale? = when (language) {
         AppLanguage.SYSTEM -> null
         AppLanguage.ZH_CN -> Locale.SIMPLIFIED_CHINESE
@@ -19,7 +21,11 @@ object AppLocaleHelper {
 
     fun resolveEffectiveLanguage(language: AppLanguage): AppLanguage {
         if (language != AppLanguage.SYSTEM) return language
-        val sys = Locale.getDefault()
+        val sys = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Locale.getDefault()
+        } else {
+            initialSystemLocale
+        }
         return when (sys.language.lowercase(Locale.ROOT)) {
             "en" -> AppLanguage.EN
             "ja" -> AppLanguage.JA
@@ -31,21 +37,36 @@ object AppLocaleHelper {
         val locale = toLocale(language)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching {
-                val lm = context.getSystemService(LocaleManager::class.java)
-                lm?.applicationLocales = if (locale != null) {
+                val lm = context.getSystemService(LocaleManager::class.java) ?: return@runCatching
+                val targetList = if (locale != null) {
                     LocaleList(locale)
                 } else {
                     LocaleList.getEmptyLocaleList()
                 }
+                val currentList = lm.applicationLocales
+                val matches = currentList.size() == targetList.size() &&
+                    (0 until currentList.size()).all { idx ->
+                        currentList.get(idx)?.toLanguageTag()
+                            .equals(targetList.get(idx)?.toLanguageTag(), ignoreCase = true)
+                    }
+                if (!matches) {
+                    lm.applicationLocales = targetList
+                }
             }
+            return
         }
-        val targetLocale = locale ?: Locale.getDefault()
-        Locale.setDefault(targetLocale)
+        val targetLocale = locale ?: initialSystemLocale
+        if (Locale.getDefault() != targetLocale) {
+            Locale.setDefault(targetLocale)
+        }
         @Suppress("DEPRECATION")
         val res = context.resources
-        val config = Configuration(res.configuration)
-        config.setLocale(targetLocale)
-        @Suppress("DEPRECATION")
-        res.updateConfiguration(config, res.displayMetrics)
+        val currentConfigLocale = res.configuration.locales.get(0)
+        if (currentConfigLocale != targetLocale) {
+            val config = Configuration(res.configuration)
+            config.setLocale(targetLocale)
+            @Suppress("DEPRECATION")
+            res.updateConfiguration(config, res.displayMetrics)
+        }
     }
 }

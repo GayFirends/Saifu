@@ -28,7 +28,7 @@ class AttachmentStorage(private val context: Context) {
             val direct = File(trimmed)
             if (direct.exists()) return direct
         }
-        val portableName = SnapshotMerger.normalizePortableAttachmentName(trimmed)
+        val portableName = File(SnapshotMerger.normalizePortableAttachmentName(trimmed)).name
         return File(attachmentsDir, portableName)
     }
 
@@ -131,18 +131,40 @@ class AttachmentStorage(private val context: Context) {
     }
 
     suspend fun readAttachmentBytesByHash(hash: String): ByteArray? = withContext(Dispatchers.IO) {
-        val file = File(attachmentsDir, "${hash.lowercase()}.jpg")
+        val normalized = normalizeValidatedHash(hash) ?: return@withContext null
+        val file = File(attachmentsDir, "$normalized.jpg")
         if (file.exists() && file.isFile) runCatching { file.readBytes() }.getOrNull() else null
     }
 
     suspend fun saveDownloadedAttachment(hash: String, bytes: ByteArray): File = withContext(Dispatchers.IO) {
-        val dest = File(attachmentsDir, "${hash.lowercase()}.jpg")
-        dest.writeBytes(bytes)
+        val normalized = normalizeValidatedHash(hash)
+            ?: throw IllegalArgumentException("无效的附件 SHA-256 哈希：$hash")
+        val actualHash = sha256Hex(bytes)
+        if (actualHash != normalized) {
+            throw IllegalArgumentException("附件内容校验失败（期望 $normalized，实际 $actualHash）")
+        }
+        val dir = attachmentsDir
+        val dest = File(dir, "$normalized.jpg")
+        val temp = File.createTempFile("dl_", ".tmp", dir)
+        try {
+            temp.writeBytes(bytes)
+            if (dest.exists()) {
+                dest.delete()
+            }
+            if (!temp.renameTo(dest)) {
+                temp.copyTo(dest, overwrite = true)
+                temp.delete()
+            }
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
         dest
     }
 
     fun hasLocalAttachment(hash: String): Boolean {
-        val file = File(attachmentsDir, "${hash.lowercase()}.jpg")
+        val normalized = normalizeValidatedHash(hash) ?: return false
+        val file = File(attachmentsDir, "$normalized.jpg")
         return file.exists() && file.isFile && file.length() > 0L
     }
 
@@ -162,15 +184,25 @@ class AttachmentStorage(private val context: Context) {
     fun deleteIfOwned(path: String) {
         runCatching {
             val file = resolveFile(path)
-            if (file.exists() && file.canonicalPath.startsWith(attachmentsDir.canonicalPath)) {
+            val ownedPrefix = attachmentsDir.canonicalPath + File.separator
+            if (file.exists() && file.canonicalPath.startsWith(ownedPrefix)) {
                 file.delete()
             }
         }
     }
 
-    private fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        return digest.joinToString("") { "%02x".format(it) }
+    companion object {
+        private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        fun normalizeValidatedHash(hash: String): String? {
+            val trimmed = hash.trim()
+            return if (SHA256_REGEX.matches(trimmed)) trimmed.lowercase() else null
+        }
+
+        fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            return digest.joinToString("") { "%02x".format(it) }
+        }
     }
 
     private fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {

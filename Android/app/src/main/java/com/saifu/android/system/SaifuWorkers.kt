@@ -52,10 +52,18 @@ class DailyReminderWorker(
 
         SaifuNotificationHelper.showDailyReminder(applicationContext)
 
-        // Reschedule accurately for tomorrow at the configured hour:minute
+        // Reschedule accurately for tomorrow using APPEND_OR_REPLACE so we never self-cancel
+        // this currently running worker instance.
         val hour = prefs.dailyReminderHour.first()
         val minute = prefs.dailyReminderMinute.first()
-        SaifuWorkScheduler.scheduleDailyReminder(applicationContext, enabled = true, hour = hour, minute = minute, forceNextDay = true)
+        SaifuWorkScheduler.scheduleDailyReminder(
+            context = applicationContext,
+            enabled = true,
+            hour = hour,
+            minute = minute,
+            forceNextDay = true,
+            fromRunningWorker = true
+        )
         return Result.success()
     }
 }
@@ -149,7 +157,9 @@ object SaifuWorkScheduler {
         enabled: Boolean,
         hour: Int,
         minute: Int,
-        forceNextDay: Boolean = false
+        forceNextDay: Boolean = false,
+        keepExisting: Boolean = false,
+        fromRunningWorker: Boolean = false
     ) {
         val wm = WorkManager.getInstance(context)
         if (!enabled) {
@@ -165,14 +175,23 @@ object SaifuWorkScheduler {
         val req = OneTimeWorkRequestBuilder<DailyReminderWorker>()
             .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
             .build()
+        val policy = when {
+            fromRunningWorker -> ExistingWorkPolicy.APPEND_OR_REPLACE
+            keepExisting -> ExistingWorkPolicy.KEEP
+            else -> ExistingWorkPolicy.REPLACE
+        }
         wm.enqueueUniqueWork(
             WORK_DAILY_REMINDER,
-            ExistingWorkPolicy.REPLACE,
+            policy,
             req
         )
     }
 
-    fun scheduleExchangeRateAutoRefresh(context: Context, enabled: Boolean) {
+    fun scheduleExchangeRateAutoRefresh(
+        context: Context,
+        enabled: Boolean,
+        keepExisting: Boolean = false
+    ) {
         val wm = WorkManager.getInstance(context)
         if (!enabled) {
             wm.cancelUniqueWork(WORK_EXCHANGE_RATE_REFRESH)
@@ -186,7 +205,7 @@ object SaifuWorkScheduler {
         ).setConstraints(constraints).build()
         wm.enqueueUniquePeriodicWork(
             WORK_EXCHANGE_RATE_REFRESH,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            if (keepExisting) ExistingPeriodicWorkPolicy.KEEP else ExistingPeriodicWorkPolicy.UPDATE,
             req
         )
     }

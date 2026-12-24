@@ -3,6 +3,7 @@ package com.saifu.android
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -85,11 +86,15 @@ class MainActivity : FragmentActivity() {
             val themeMode by container.themePreferences.themeMode.collectAsStateWithLifecycle(
                 initialValue = ThemeMode.SYSTEM
             )
-            val appLanguage by container.themePreferences.appLanguage.collectAsStateWithLifecycle(
-                initialValue = AppLanguage.SYSTEM
+            // Collect as nullable so DataStore's synthetic initial value never overwrites a persisted
+            // locale on Android 13+ (which previously caused an infinite Activity recreation loop).
+            val persistedLanguage by container.themePreferences.appLanguage.collectAsStateWithLifecycle(
+                initialValue = null
             )
-            LaunchedEffect(appLanguage) {
-                AppLocaleHelper.applyAppLanguage(this@MainActivity, appLanguage)
+            val appLanguage = persistedLanguage ?: AppLanguage.SYSTEM
+            LaunchedEffect(persistedLanguage) {
+                val target = persistedLanguage ?: return@LaunchedEffect
+                AppLocaleHelper.applyAppLanguage(this@MainActivity, target)
             }
             val localizedStrings = remember(appLanguage) { stringsForLanguage(appLanguage) }
             val isDark = when (themeMode) {
@@ -130,6 +135,15 @@ class MainActivity : FragmentActivity() {
             val bootstrapReady by lockBootstrapReady.collectAsStateWithLifecycle()
             val lockPrefs by lockPrefsFlow.collectAsStateWithLifecycle(initialValue = null)
             val isLocked by container.appLockController.isLocked.collectAsStateWithLifecycle()
+
+            DisposableEffect(lockPrefs?.enabled) {
+                if (lockPrefs?.enabled == true) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                onDispose {}
+            }
 
             CompositionLocalProvider(
                 LocalAppLanguage provides appLanguage,

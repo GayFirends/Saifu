@@ -127,9 +127,12 @@ class LedgerViewModel(
             repository.observeAccounts(includeArchived = true),
             repository.observeTags(includeArchived = true),
             repository.observeAllBudgets(),
-            repository.observeLedgers(includeArchived = false)
-        ) { cats, accs, tags, allBudgets, ledgers ->
-            LedgerMetadata(cats, accs, tags, allBudgets, ledgers)
+            combine(
+                repository.observeLedgers(includeArchived = false),
+                repository.observeCurrencyRates()
+            ) { ledgers, rates -> ledgers to rates }
+        ) { cats, accs, tags, allBudgets, (ledgers, rates) ->
+            LedgerMetadata(cats, accs, tags, allBudgets, ledgers, rates)
         }
 
         combine(
@@ -141,6 +144,10 @@ class LedgerViewModel(
             val monthTxs = rawMonthTxs.filter { it.ledgerId == activeLedgerId }
             val budgetTxs = rawBudgetTxs.filter { it.ledgerId == activeLedgerId }
             val allTxs = rawAllTxs.filter { it.ledgerId == activeLedgerId }
+            val currentLedger = meta.ledgers.firstOrNull { it.id == activeLedgerId }
+                ?: meta.ledgers.firstOrNull()
+            val baseCurrency = currentLedger?.baseCurrencyCode ?: CurrencyConverter.DEFAULT_CURRENCY
+            val rateMap = meta.rates.associateBy { it.currencyCode }
             val details = LedgerAnalytics.toDetails(
                 transactions = monthTxs,
                 categories = meta.categories,
@@ -148,21 +155,26 @@ class LedgerViewModel(
                 tags = meta.tags,
                 allTransactionsForLinking = allTxs
             )
-            val summary = LedgerAnalytics.summarize(monthTxs)
+            val summary = LedgerAnalytics.summarize(
+                transactions = monthTxs,
+                baseCurrencyCode = baseCurrency,
+                rates = rateMap
+            )
             val groups = LedgerAnalytics.groupByDay(details, zoneId)
             val dailyMap = LedgerAnalytics.dailySummariesForMonth(monthTxs, ym, zoneId)
+            val ledgerBudgets = meta.allBudgets.filter { it.ledgerId == activeLedgerId }
             val resolvedBudgets = BudgetCycleCalculator.resolveEffectiveBudgets(
-                allBudgets = meta.allBudgets,
+                allBudgets = ledgerBudgets,
                 targetPeriodKey = budgetPeriod.periodKey
             )
             val totalBudget = LedgerAnalytics.calculateResolvedBudgetProgresses(
                 resolvedBudgets = resolvedBudgets,
                 transactionsInPeriod = budgetTxs,
-                categories = meta.categories
+                categories = meta.categories,
+                baseCurrencyCode = baseCurrency,
+                rates = rateMap
             ).firstOrNull { it.budget.categoryId == null }
             val reimbSummary = LedgerAnalytics.summarizeReimbursements(allTxs)
-            val currentLedger = meta.ledgers.firstOrNull { it.id == activeLedgerId }
-                ?: meta.ledgers.firstOrNull()
             LedgerUiState(
                 yearMonth = ym,
                 summary = summary,
@@ -209,7 +221,8 @@ private data class LedgerMetadata(
     val accounts: List<Account>,
     val tags: List<Tag>,
     val allBudgets: List<Budget>,
-    val ledgers: List<Ledger>
+    val ledgers: List<Ledger>,
+    val rates: List<CurrencyRate>
 )
 
 private data class AddEditRefData(
@@ -1556,8 +1569,9 @@ class BudgetViewModel(
 
     val uiState: StateFlow<BudgetUiState> = combine(
         selectedAnchorMonth,
-        preferences.budgetStartDay
-    ) { anchor, rawStartDay ->
+        preferences.budgetStartDay,
+        preferences.activeLedgerId
+    ) { anchor, rawStartDay, activeLedgerId ->
         val startDay = BudgetCycleCalculator.normalizeStartDay(rawStartDay)
         val today = todayProvider()
         val period = if (anchor != null) {
@@ -1565,25 +1579,38 @@ class BudgetViewModel(
         } else {
             BudgetCycleCalculator.periodContaining(today, startDay)
         }
-        Triple(startDay, period, today)
-    }.flatMapLatest { (startDay, period, today) ->
+        BudgetQuery(startDay, period, today, activeLedgerId)
+    }.flatMapLatest { (startDay, period, today, activeLedgerId) ->
         val (startMs, endMs) = BudgetCycleCalculator.periodRangeEpochMs(period, zoneId)
         val anchorYm = YearMonth.parse(period.periodKey)
         combine(
             repository.observeAllBudgets(),
             repository.observeTransactionsInRange(startMs, endMs),
-            repository.observeCategories(includeArchived = true)
-        ) { allBudgets, txs, cats ->
+            repository.observeCategories(includeArchived = true),
+            repository.observeLedgers(includeArchived = true),
+            repository.observeCurrencyRates()
+        ) { allBudgets, rawTxs, cats, ledgers, rates ->
+            val ledgerBudgets = allBudgets.filter { it.ledgerId == activeLedgerId }
+            val ledgerTxs = rawTxs.filter { it.ledgerId == activeLedgerId }
+            val baseCurrency = ledgers.firstOrNull { it.id == activeLedgerId }?.baseCurrencyCode
+                ?: CurrencyConverter.DEFAULT_CURRENCY
+            val rateMap = rates.associateBy { it.currencyCode }
             val resolvedBudgets = BudgetCycleCalculator.resolveEffectiveBudgets(
-                allBudgets = allBudgets,
+                allBudgets = ledgerBudgets,
                 targetPeriodKey = period.periodKey
             )
             val progresses = LedgerAnalytics.calculateResolvedBudgetProgresses(
                 resolvedBudgets = resolvedBudgets,
-                transactionsInPeriod = txs,
-                categories = cats
+                transactionsInPeriod = ledgerTxs,
+                categories = cats,
+                baseCurrencyCode = baseCurrency,
+                rates = rateMap
             )
-            val totalExpense = LedgerAnalytics.summarize(txs).totalExpenseCents
+            val totalExpense = LedgerAnalytics.summarize(
+                transactions = ledgerTxs,
+                baseCurrencyCode = baseCurrency,
+                rates = rateMap
+            ).totalExpenseCents
             BudgetUiState(
                 yearMonth = anchorYm,
                 budgetStartDay = startDay,
@@ -1643,8 +1670,10 @@ class BudgetViewModel(
         if (limitCents <= 0L) return
         viewModelScope.launch {
             val periodKey = resolveTargetPeriodKey()
+            val ledgerId = preferences.activeLedgerId.first()
             repository.upsertBudget(
                 Budget(
+                    ledgerId = ledgerId,
                     yearMonth = periodKey,
                     categoryId = categoryId,
                     limitCents = limitCents
@@ -1656,17 +1685,26 @@ class BudgetViewModel(
     fun clearBudget(categoryId: Long?) {
         viewModelScope.launch {
             val periodKey = resolveTargetPeriodKey()
-            repository.clearBudgetForPeriod(periodKey, categoryId)
+            val ledgerId = preferences.activeLedgerId.first()
+            repository.clearBudgetForPeriod(periodKey, categoryId, ledgerId)
         }
     }
 
     fun resetBudgetOverride(categoryId: Long?) {
         viewModelScope.launch {
             val periodKey = resolveTargetPeriodKey()
-            repository.resetBudgetOverride(periodKey, categoryId)
+            val ledgerId = preferences.activeLedgerId.first()
+            repository.resetBudgetOverride(periodKey, categoryId, ledgerId)
         }
     }
 }
+
+private data class BudgetQuery(
+    val startDay: Int,
+    val period: BudgetPeriod,
+    val today: LocalDate,
+    val activeLedgerId: Long
+)
 
 // ---------------------------------------------------------------------------
 // 7. Category Management ViewModel

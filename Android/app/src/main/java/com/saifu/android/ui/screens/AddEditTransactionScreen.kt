@@ -575,7 +575,6 @@ fun AddEditTransactionScreen(
                                 onClick = { previewImagePath = path },
                                 onRemove = {
                                     viewModel.removeAttachment(path)
-                                    attachmentStorage.deleteIfOwned(path)
                                 },
                                 size = 50.dp
                             )
@@ -1049,7 +1048,6 @@ fun AddEditTransactionScreen(
             onDismiss = { previewImagePath = null },
             onDelete = {
                 viewModel.removeAttachment(previewPath)
-                attachmentStorage.deleteIfOwned(previewPath)
                 previewImagePath = null
             }
         )

@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.saifu.android.system.SecretBox
 import com.saifu.domain.model.AppLanguage
 import com.saifu.domain.model.ThemeMode
 import com.saifu.domain.model.Transaction
@@ -71,7 +72,7 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
     }
 
     override val appLockPinHash: Flow<String?> = context.saifuPrefsDataStore.data.map { prefs ->
-        prefs[appLockPinHashKey]
+        prefs[appLockPinHashKey]?.let { SecretBox.decrypt(it) }?.takeIf { it.isNotBlank() }
     }
 
     override val biometricUnlockEnabled: Flow<Boolean> = context.saifuPrefsDataStore.data.map { prefs ->
@@ -86,12 +87,12 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
         WebDavConfig(
             serverUrl = prefs[webDavServerUrlKey].orEmpty(),
             username = prefs[webDavUsernameKey].orEmpty(),
-            password = prefs[webDavPasswordKey].orEmpty(),
+            password = SecretBox.decrypt(prefs[webDavPasswordKey]),
             remoteFolder = prefs[webDavRemoteFolderKey]?.takeIf { it.isNotBlank() } ?: "/Saifu",
             lastSyncEpochMs = prefs[webDavLastSyncEpochMsKey],
             syncAttachments = prefs[webDavSyncAttachmentsKey] ?: true,
             e2eeEnabled = prefs[webDavE2eeEnabledKey] ?: false,
-            e2eePassphrase = prefs[webDavE2eePassphraseKey].orEmpty()
+            e2eePassphrase = SecretBox.decrypt(prefs[webDavE2eePassphraseKey])
         )
     }
 
@@ -129,10 +130,11 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
     }
 
     override suspend fun setAppLock(enabled: Boolean, pinHash: String?) {
+        val encryptedPinHash = pinHash?.takeIf { it.isNotBlank() }?.let { SecretBox.encrypt(it) }
         context.saifuPrefsDataStore.edit { prefs ->
             prefs[appLockEnabledKey] = enabled
-            if (pinHash != null) {
-                prefs[appLockPinHashKey] = pinHash
+            if (encryptedPinHash != null) {
+                prefs[appLockPinHashKey] = encryptedPinHash
             } else if (!enabled) {
                 prefs.remove(appLockPinHashKey)
                 prefs[biometricUnlockEnabledKey] = false
@@ -153,14 +155,39 @@ class ThemePreferences(private val context: Context) : SaifuPreferences {
     }
 
     override suspend fun saveWebDavConfig(config: WebDavConfig) {
+        val encryptedPassword = SecretBox.encrypt(config.password)
+        val encryptedPassphrase = SecretBox.encrypt(config.e2eePassphrase)
         context.saifuPrefsDataStore.edit { prefs ->
             prefs[webDavServerUrlKey] = config.serverUrl.trim()
             prefs[webDavUsernameKey] = config.username.trim()
-            prefs[webDavPasswordKey] = config.password
+            prefs[webDavPasswordKey] = encryptedPassword
             prefs[webDavRemoteFolderKey] = config.remoteFolder.trim().ifBlank { "/Saifu" }
             prefs[webDavSyncAttachmentsKey] = config.syncAttachments
             prefs[webDavE2eeEnabledKey] = config.e2eeEnabled
-            prefs[webDavE2eePassphraseKey] = config.e2eePassphrase
+            prefs[webDavE2eePassphraseKey] = encryptedPassphrase
+        }
+    }
+
+    /**
+     * One-time transparent upgrade: encrypts any legacy plaintext secrets left in DataStore
+     * from earlier app versions using Android Keystore AES-256-GCM.
+     */
+    suspend fun migrateLegacyPlaintextSecretsIfNeeded() {
+        runCatching {
+            context.saifuPrefsDataStore.edit { prefs ->
+                val rawPin = prefs[appLockPinHashKey]
+                if (!rawPin.isNullOrEmpty() && !SecretBox.isEncrypted(rawPin)) {
+                    prefs[appLockPinHashKey] = SecretBox.encrypt(rawPin)
+                }
+                val rawPwd = prefs[webDavPasswordKey]
+                if (!rawPwd.isNullOrEmpty() && !SecretBox.isEncrypted(rawPwd)) {
+                    prefs[webDavPasswordKey] = SecretBox.encrypt(rawPwd)
+                }
+                val rawPassphrase = prefs[webDavE2eePassphraseKey]
+                if (!rawPassphrase.isNullOrEmpty() && !SecretBox.isEncrypted(rawPassphrase)) {
+                    prefs[webDavE2eePassphraseKey] = SecretBox.encrypt(rawPassphrase)
+                }
+            }
         }
     }
 

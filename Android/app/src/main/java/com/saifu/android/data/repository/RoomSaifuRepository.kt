@@ -111,8 +111,14 @@ class RoomSaifuRepository(
             .map { list -> list.map { it.toDomain() } }
     }
 
-    override fun observeBudgetsForMonth(yearMonth: String): Flow<List<Budget>> {
-        return budgetDao.observeForMonth(yearMonth).map { list -> list.map { it.toDomain() } }
+    private suspend fun loadCurrencyContext(): Pair<Map<Long, Account>, Map<String, CurrencyRate>> {
+        val accountsById = accountDao.getAllOnce().map { it.toDomain() }.associateBy { it.id }
+        val rates = currencyRateDao.getAllOnce().map { it.toDomain() }.associateBy { it.currencyCode.uppercase() }
+        return accountsById to rates
+    }
+
+    override fun observeBudgetsForMonth(yearMonth: String, ledgerId: Long): Flow<List<Budget>> {
+        return budgetDao.observeForMonth(ledgerId, yearMonth).map { list -> list.map { it.toDomain() } }
     }
 
     override fun observeAllBudgets(): Flow<List<Budget>> {
@@ -148,8 +154,9 @@ class RoomSaifuRepository(
             updatedAtEpochMs = now
         )
         return db.withTransaction {
+            val (accountsById, rates) = loadCurrencyContext()
             val insertedId = transactionDao.insert(prepared.toEntity())
-            for ((accountId, delta) in BalanceDeltaCalculator.deltasForInsert(prepared)) {
+            for ((accountId, delta) in BalanceDeltaCalculator.deltasForInsert(prepared, accountsById, rates)) {
                 accountDao.adjustBalance(accountId, delta, now)
             }
             insertedId
@@ -175,11 +182,12 @@ class RoomSaifuRepository(
                 )
                 require(offsetErr == null) { offsetErr ?: "退款金额无效" }
             }
+            val (accountsById, rates) = loadCurrencyContext()
             val updated = transaction.copy(
                 createdAtEpochMs = existing.createdAtEpochMs,
                 updatedAtEpochMs = now
             )
-            val deltas = BalanceDeltaCalculator.deltasForUpdate(existing, updated)
+            val deltas = BalanceDeltaCalculator.deltasForUpdate(existing, updated, accountsById, rates)
             transactionDao.update(updated.toEntity())
             for ((accountId, delta) in deltas) {
                 accountDao.adjustBalance(accountId, delta, now)
@@ -198,23 +206,28 @@ class RoomSaifuRepository(
         val now = System.currentTimeMillis()
         db.withTransaction {
             val existing = transactionDao.getById(transactionId)?.toDomain() ?: return@withTransaction
+            val (accountsById, rates) = loadCurrencyContext()
 
             // 1. If deleting an expense, cascade-delete any linked refunds/reimbursements and revert their balances
             if (existing.type == TransactionType.EXPENSE) {
                 val linked = transactionDao.getByRelatedTransactionId(transactionId).map { it.toDomain() }
                 for (child in linked) {
                     transactionDao.deleteById(child.id)
-                    syncTombstoneDao.upsert(SyncTombstone(SyncEntityType.TRANSACTION, child.id.toString(), now).toEntity())
-                    for ((accountId, delta) in BalanceDeltaCalculator.deltasForDelete(child)) {
+                    syncTombstoneDao.upsert(
+                        SyncTombstone(SyncEntityType.TRANSACTION, child.id.toString(), now, child.ledgerId).toEntity()
+                    )
+                    for ((accountId, delta) in BalanceDeltaCalculator.deltasForDelete(child, accountsById, rates)) {
                         accountDao.adjustBalance(accountId, delta, now)
                     }
                 }
             }
 
             // 2. Delete the target transaction and revert its balance deltas
-            val deltas = BalanceDeltaCalculator.deltasForDelete(existing)
+            val deltas = BalanceDeltaCalculator.deltasForDelete(existing, accountsById, rates)
             transactionDao.deleteById(transactionId)
-            syncTombstoneDao.upsert(SyncTombstone(SyncEntityType.TRANSACTION, transactionId.toString(), now).toEntity())
+            syncTombstoneDao.upsert(
+                SyncTombstone(SyncEntityType.TRANSACTION, transactionId.toString(), now, existing.ledgerId).toEntity()
+            )
             for ((accountId, delta) in deltas) {
                 accountDao.adjustBalance(accountId, delta, now)
             }
@@ -264,7 +277,9 @@ class RoomSaifuRepository(
             val refundNote = note.trim().ifEmpty {
                 if (original.note.isNotBlank()) "退款：${original.note}" else "关联退款"
             }
+            val (accountsById, rates) = loadCurrencyContext()
             val refundTx = Transaction(
+                ledgerId = original.ledgerId,
                 type = TransactionType.REFUND,
                 amountCents = amountCents,
                 currencyCode = original.currencyCode,
@@ -279,7 +294,7 @@ class RoomSaifuRepository(
                 updatedAtEpochMs = now
             )
             val id = transactionDao.insert(refundTx.toEntity())
-            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(refundTx)) {
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(refundTx, accountsById, rates)) {
                 accountDao.adjustBalance(accId, delta, now)
             }
             id
@@ -313,10 +328,12 @@ class RoomSaifuRepository(
             )
             transactionDao.update(updatedOriginal.toEntity())
 
+            val (accountsById, rates) = loadCurrencyContext()
             val inflowNote = note.trim().ifEmpty {
                 if (original.note.isNotBlank()) "报销入账：${original.note}" else "报销入账"
             }
             val inflowTx = Transaction(
+                ledgerId = original.ledgerId,
                 type = TransactionType.REFUND,
                 amountCents = reimbursedAmountCents,
                 currencyCode = original.currencyCode,
@@ -333,7 +350,7 @@ class RoomSaifuRepository(
                 updatedAtEpochMs = now
             )
             val inflowId = transactionDao.insert(inflowTx.toEntity())
-            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(inflowTx)) {
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(inflowTx, accountsById, rates)) {
                 accountDao.adjustBalance(accId, delta, now)
             }
             inflowId
@@ -376,9 +393,9 @@ class RoomSaifuRepository(
         val now = System.currentTimeMillis()
         return db.withTransaction {
             val existing = if (budget.categoryId == null) {
-                budgetDao.findTotalBudget(budget.yearMonth)
+                budgetDao.findTotalBudget(budget.ledgerId, budget.yearMonth)
             } else {
-                budgetDao.findCategoryBudget(budget.yearMonth, budget.categoryId!!)
+                budgetDao.findCategoryBudget(budget.ledgerId, budget.yearMonth, budget.categoryId!!)
             }
             val entity = budget.copy(
                 id = existing?.id ?: budget.id,
@@ -398,29 +415,31 @@ class RoomSaifuRepository(
                     SyncTombstone(
                         SyncEntityType.BUDGET,
                         SnapshotMerger.budgetSemanticKey(target.ledgerId, target.yearMonth, target.categoryId),
-                        now
+                        now,
+                        target.ledgerId
                     ).toEntity()
                 )
             }
         }
     }
 
-    override suspend fun clearBudgetForPeriod(yearMonth: String, categoryId: Long?) {
+    override suspend fun clearBudgetForPeriod(yearMonth: String, categoryId: Long?, ledgerId: Long) {
         val now = System.currentTimeMillis()
         db.withTransaction {
             val earlier = if (categoryId == null) {
-                budgetDao.findLatestTotalBudgetBefore(yearMonth)
+                budgetDao.findLatestTotalBudgetBefore(ledgerId, yearMonth)
             } else {
-                budgetDao.findLatestCategoryBudgetBefore(yearMonth, categoryId)
+                budgetDao.findLatestCategoryBudgetBefore(ledgerId, yearMonth, categoryId)
             }
             val existing = if (categoryId == null) {
-                budgetDao.findTotalBudget(yearMonth)
+                budgetDao.findTotalBudget(ledgerId, yearMonth)
             } else {
-                budgetDao.findCategoryBudget(yearMonth, categoryId)
+                budgetDao.findCategoryBudget(ledgerId, yearMonth, categoryId)
             }
             if (earlier != null && earlier.limitCents > 0L) {
                 val tombstone = Budget(
                     id = existing?.id ?: 0L,
+                    ledgerId = ledgerId,
                     yearMonth = yearMonth,
                     categoryId = categoryId,
                     limitCents = 0L,
@@ -429,33 +448,44 @@ class RoomSaifuRepository(
                 budgetDao.insert(tombstone)
             } else {
                 if (categoryId == null) {
-                    budgetDao.deleteTotalBudget(yearMonth)
+                    budgetDao.deleteTotalBudget(ledgerId, yearMonth)
                 } else {
-                    budgetDao.deleteCategoryBudget(yearMonth, categoryId)
+                    budgetDao.deleteCategoryBudget(ledgerId, yearMonth, categoryId)
+                }
+                if (existing != null) {
+                    syncTombstoneDao.upsert(
+                        SyncTombstone(
+                            SyncEntityType.BUDGET,
+                            SnapshotMerger.budgetSemanticKey(ledgerId, yearMonth, categoryId),
+                            now,
+                            ledgerId
+                        ).toEntity()
+                    )
                 }
             }
         }
     }
 
-    override suspend fun resetBudgetOverride(yearMonth: String, categoryId: Long?) {
+    override suspend fun resetBudgetOverride(yearMonth: String, categoryId: Long?, ledgerId: Long) {
         val now = System.currentTimeMillis()
         db.withTransaction {
             val existing = if (categoryId == null) {
-                budgetDao.findTotalBudget(yearMonth)
+                budgetDao.findTotalBudget(ledgerId, yearMonth)
             } else {
-                budgetDao.findCategoryBudget(yearMonth, categoryId)
+                budgetDao.findCategoryBudget(ledgerId, yearMonth, categoryId)
             }
             if (categoryId == null) {
-                budgetDao.deleteTotalBudget(yearMonth)
+                budgetDao.deleteTotalBudget(ledgerId, yearMonth)
             } else {
-                budgetDao.deleteCategoryBudget(yearMonth, categoryId)
+                budgetDao.deleteCategoryBudget(ledgerId, yearMonth, categoryId)
             }
             if (existing != null) {
                 syncTombstoneDao.upsert(
                     SyncTombstone(
                         SyncEntityType.BUDGET,
                         SnapshotMerger.budgetSemanticKey(existing.ledgerId, yearMonth, categoryId),
-                        now
+                        now,
+                        existing.ledgerId
                     ).toEntity()
                 )
             }
@@ -480,8 +510,11 @@ class RoomSaifuRepository(
     override suspend fun deleteRecurringRule(ruleId: Long) {
         val now = System.currentTimeMillis()
         db.withTransaction {
+            val existing = recurringRuleDao.getById(ruleId)
             recurringRuleDao.deleteById(ruleId)
-            syncTombstoneDao.upsert(SyncTombstone(SyncEntityType.RECURRING_RULE, ruleId.toString(), now).toEntity())
+            syncTombstoneDao.upsert(
+                SyncTombstone(SyncEntityType.RECURRING_RULE, ruleId.toString(), now, existing?.ledgerId).toEntity()
+            )
         }
     }
 
@@ -493,9 +526,13 @@ class RoomSaifuRepository(
     ): Long? {
         return db.withTransaction {
             val rule = recurringRuleDao.getById(ruleId)?.toDomain() ?: return@withTransaction null
+            val (accountsById, rates) = loadCurrencyContext()
+            val currencyCode = accountsById[rule.accountId]?.currencyCode ?: "CNY"
             val tx = Transaction(
+                ledgerId = rule.ledgerId,
                 type = rule.type,
                 amountCents = rule.amountCents,
+                currencyCode = currencyCode,
                 categoryId = if (rule.type == TransactionType.TRANSFER) null else rule.categoryId,
                 accountId = rule.accountId,
                 toAccountId = if (rule.type == TransactionType.TRANSFER) rule.toAccountId else null,
@@ -507,7 +544,7 @@ class RoomSaifuRepository(
                 updatedAtEpochMs = nowEpochMs
             )
             val txId = transactionDao.insert(tx.toEntity())
-            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx, accountsById, rates)) {
                 accountDao.adjustBalance(accId, delta, nowEpochMs)
             }
             val nextDate = RecurringScheduleCalculator.nextOccurrenceAfter(rule, today)
@@ -536,11 +573,15 @@ class RoomSaifuRepository(
                 val batch = RecurringScheduleCalculator.computeDueBatch(fresh, today)
                 if (batch.dueDates.isEmpty() && !batch.shouldDisable) return@withTransaction
 
+                val (accountsById, rates) = loadCurrencyContext()
+                val currencyCode = accountsById[fresh.accountId]?.currencyCode ?: "CNY"
                 for (dueDate in batch.dueDates) {
                     val occurredMs = dueDate.atTime(9, 0).atZone(zoneId).toInstant().toEpochMilli()
                     val tx = Transaction(
+                        ledgerId = fresh.ledgerId,
                         type = fresh.type,
                         amountCents = fresh.amountCents,
+                        currencyCode = currencyCode,
                         categoryId = if (fresh.type == TransactionType.TRANSFER) null else fresh.categoryId,
                         accountId = fresh.accountId,
                         toAccountId = if (fresh.type == TransactionType.TRANSFER) fresh.toAccountId else null,
@@ -552,7 +593,7 @@ class RoomSaifuRepository(
                         updatedAtEpochMs = nowEpochMs
                     )
                     transactionDao.insert(tx.toEntity())
-                    for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                    for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx, accountsById, rates)) {
                         accountDao.adjustBalance(accId, delta, nowEpochMs)
                     }
                     totalPosted++
@@ -584,8 +625,11 @@ class RoomSaifuRepository(
     override suspend fun deleteInstallmentPlan(planId: Long) {
         val now = System.currentTimeMillis()
         db.withTransaction {
+            val existing = installmentPlanDao.getById(planId)
             installmentPlanDao.deleteById(planId)
-            syncTombstoneDao.upsert(SyncTombstone(SyncEntityType.INSTALLMENT_PLAN, planId.toString(), now).toEntity())
+            syncTombstoneDao.upsert(
+                SyncTombstone(SyncEntityType.INSTALLMENT_PLAN, planId.toString(), now, existing?.ledgerId).toEntity()
+            )
         }
     }
 
@@ -608,9 +652,13 @@ class RoomSaifuRepository(
             val plan = installmentPlanDao.getById(planId)?.toDomain() ?: return@withTransaction null
             val periodNo = InstallmentCalculator.nextPeriodNumber(plan) ?: return@withTransaction null
             val periodAmount = InstallmentCalculator.periodTotalCents(plan, periodNo)
+            val (accountsById, rates) = loadCurrencyContext()
+            val currencyCode = accountsById[plan.accountId]?.currencyCode ?: "CNY"
             val tx = Transaction(
+                ledgerId = plan.ledgerId,
                 type = TransactionType.EXPENSE,
                 amountCents = periodAmount,
+                currencyCode = currencyCode,
                 categoryId = plan.categoryId,
                 accountId = plan.accountId,
                 occurredAtEpochMs = occurredAtEpochMs,
@@ -620,7 +668,7 @@ class RoomSaifuRepository(
                 updatedAtEpochMs = now
             )
             val txId = transactionDao.insert(tx.toEntity())
-            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx, accountsById, rates)) {
                 accountDao.adjustBalance(accId, delta, now)
             }
             val newCompleted = periodNo
@@ -652,9 +700,13 @@ class RoomSaifuRepository(
             if (plan.status != InstallmentStatus.ACTIVE) return@withTransaction null
             val remainingPrincipal = InstallmentCalculator.remainingPrincipalCents(plan)
             if (remainingPrincipal <= 0L) return@withTransaction null
+            val (accountsById, rates) = loadCurrencyContext()
+            val currencyCode = accountsById[plan.accountId]?.currencyCode ?: "CNY"
             val tx = Transaction(
+                ledgerId = plan.ledgerId,
                 type = TransactionType.EXPENSE,
                 amountCents = remainingPrincipal,
+                currencyCode = currencyCode,
                 categoryId = plan.categoryId,
                 accountId = plan.accountId,
                 occurredAtEpochMs = occurredAtEpochMs,
@@ -664,7 +716,7 @@ class RoomSaifuRepository(
                 updatedAtEpochMs = now
             )
             val txId = transactionDao.insert(tx.toEntity())
-            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+            for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx, accountsById, rates)) {
                 accountDao.adjustBalance(accId, delta, now)
             }
             installmentPlanDao.insert(
@@ -688,6 +740,8 @@ class RoomSaifuRepository(
         for (candidate in activePlans) {
             db.withTransaction {
                 var plan = installmentPlanDao.getById(candidate.id)?.toDomain() ?: return@withTransaction
+                val (accountsById, rates) = loadCurrencyContext()
+                val currencyCode = accountsById[plan.accountId]?.currencyCode ?: "CNY"
                 var guard = 0
                 while (plan.status == InstallmentStatus.ACTIVE && plan.autoPost && guard < 24) {
                     val periodNo = InstallmentCalculator.nextPeriodNumber(plan) ?: break
@@ -697,8 +751,10 @@ class RoomSaifuRepository(
                     val occurredMs = dueDate.atTime(9, 30).atZone(zoneId).toInstant().toEpochMilli()
                     val amount = InstallmentCalculator.periodTotalCents(plan, periodNo)
                     val tx = Transaction(
+                        ledgerId = plan.ledgerId,
                         type = TransactionType.EXPENSE,
                         amountCents = amount,
+                        currencyCode = currencyCode,
                         categoryId = plan.categoryId,
                         accountId = plan.accountId,
                         occurredAtEpochMs = occurredMs,
@@ -708,7 +764,7 @@ class RoomSaifuRepository(
                         updatedAtEpochMs = nowEpochMs
                     )
                     transactionDao.insert(tx.toEntity())
-                    for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                    for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(tx, accountsById, rates)) {
                         accountDao.adjustBalance(accId, delta, nowEpochMs)
                     }
                     val isFinished = periodNo >= plan.totalPeriods
@@ -840,9 +896,11 @@ class RoomSaifuRepository(
             accountDao.deleteAll()
             ledgerDao.deleteAll()
             currencyRateDao.deleteAll()
+            syncTombstoneDao.deleteAll()
 
             ledgerDao.insertAll(DefaultSeedData.defaultLedgers(nowEpochMs).map { it.toEntity() })
-            currencyRateDao.insertAll(DefaultSeedData.defaultCurrencyRates(nowEpochMs).map { it.toEntity() })
+            val defaultRates = DefaultSeedData.defaultCurrencyRates(nowEpochMs)
+            currencyRateDao.insertAll(defaultRates.map { it.toEntity() })
 
             val seedAccounts = DefaultSeedData.defaultAccounts(nowEpochMs).map { acc ->
                 when (acc.id) {
@@ -857,10 +915,12 @@ class RoomSaifuRepository(
             categoryDao.insertAll(DefaultSeedData.defaultCategories().map { it.toEntity() })
             tagDao.insertAll(DefaultSeedData.defaultTags().map { it.toEntity() })
 
+            val accMap = seedAccounts.associateBy { it.id }
+            val rateMap = defaultRates.associateBy { it.currencyCode.uppercase() }
             val demoTxs = DefaultSeedData.demoTransactions(nowEpochMs)
             for (tx in demoTxs) {
                 transactionDao.insert(tx.toEntity())
-                for ((accountId, delta) in BalanceDeltaCalculator.deltasForInsert(tx)) {
+                for ((accountId, delta) in BalanceDeltaCalculator.deltasForInsert(tx, accMap, rateMap)) {
                     accountDao.adjustBalance(accountId, delta, nowEpochMs)
                 }
             }
@@ -874,6 +934,40 @@ class RoomSaifuRepository(
     override suspend fun clearAllTransactionsAndBudgets() {
         val now = System.currentTimeMillis()
         db.withTransaction {
+            val tombstones = mutableListOf<SyncTombstone>()
+            for (tx in transactionDao.getAllOnce()) {
+                tombstones.add(SyncTombstone(SyncEntityType.TRANSACTION, tx.id.toString(), now, tx.ledgerId))
+            }
+            for (b in budgetDao.getAllOnce()) {
+                tombstones.add(
+                    SyncTombstone(
+                        SyncEntityType.BUDGET,
+                        SnapshotMerger.budgetSemanticKey(b.ledgerId, b.yearMonth, b.categoryId),
+                        now,
+                        b.ledgerId
+                    )
+                )
+            }
+            for (p in installmentPlanDao.getAllOnce()) {
+                tombstones.add(SyncTombstone(SyncEntityType.INSTALLMENT_PLAN, p.id.toString(), now, p.ledgerId))
+            }
+            for (r in recurringRuleDao.getAllOnce()) {
+                tombstones.add(SyncTombstone(SyncEntityType.RECURRING_RULE, r.id.toString(), now, r.ledgerId))
+            }
+            val goals = savingsGoalDao.getAllOnce()
+            val goalLedgerMap = goals.associate { it.id to it.ledgerId }
+            for (c in savingsContributionDao.getAllOnce()) {
+                tombstones.add(
+                    SyncTombstone(SyncEntityType.SAVINGS_CONTRIBUTION, c.id.toString(), now, goalLedgerMap[c.goalId])
+                )
+            }
+            for (g in goals) {
+                tombstones.add(SyncTombstone(SyncEntityType.SAVINGS_GOAL, g.id.toString(), now, g.ledgerId))
+            }
+            if (tombstones.isNotEmpty()) {
+                syncTombstoneDao.upsertAll(tombstones.map { it.toEntity() })
+            }
+
             transactionDao.deleteAll()
             budgetDao.deleteAll()
             installmentPlanDao.deleteAll()
@@ -927,6 +1021,7 @@ class RoomSaifuRepository(
         val now = System.currentTimeMillis()
         var importedCount = 0
         db.withTransaction {
+            val (accountsById, rates) = loadCurrencyContext()
             val existingExtIds = transactionDao.getAllOnce()
                 .mapNotNull { it.externalId?.takeIf { id -> id.isNotBlank() } }
                 .toMutableSet()
@@ -940,7 +1035,7 @@ class RoomSaifuRepository(
                     updatedAtEpochMs = now
                 )
                 transactionDao.insert(prepared.toEntity())
-                for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(prepared)) {
+                for ((accId, delta) in BalanceDeltaCalculator.deltasForInsert(prepared, accountsById, rates)) {
                     accountDao.adjustBalance(accId, delta, now)
                 }
                 if (extId != null) existingExtIds.add(extId)
@@ -967,16 +1062,17 @@ class RoomSaifuRepository(
     override suspend fun deleteSavingsGoal(goalId: Long) {
         val now = System.currentTimeMillis()
         db.withTransaction {
+            val goal = savingsGoalDao.getById(goalId)
             val contributions = savingsContributionDao.getByGoalId(goalId)
             for (c in contributions) {
                 syncTombstoneDao.upsert(
-                    SyncTombstone(SyncEntityType.SAVINGS_CONTRIBUTION, c.id.toString(), now).toEntity()
+                    SyncTombstone(SyncEntityType.SAVINGS_CONTRIBUTION, c.id.toString(), now, goal?.ledgerId).toEntity()
                 )
             }
             savingsContributionDao.deleteByGoalId(goalId)
             savingsGoalDao.deleteById(goalId)
             syncTombstoneDao.upsert(
-                SyncTombstone(SyncEntityType.SAVINGS_GOAL, goalId.toString(), now).toEntity()
+                SyncTombstone(SyncEntityType.SAVINGS_GOAL, goalId.toString(), now, goal?.ledgerId).toEntity()
             )
         }
     }
@@ -1016,11 +1112,11 @@ class RoomSaifuRepository(
         val now = System.currentTimeMillis()
         db.withTransaction {
             val existing = savingsContributionDao.getById(contributionId)?.toDomain() ?: return@withTransaction
+            val goal = savingsGoalDao.getById(existing.goalId)?.toDomain()
             savingsContributionDao.deleteById(contributionId)
             syncTombstoneDao.upsert(
-                SyncTombstone(SyncEntityType.SAVINGS_CONTRIBUTION, contributionId.toString(), now).toEntity()
+                SyncTombstone(SyncEntityType.SAVINGS_CONTRIBUTION, contributionId.toString(), now, goal?.ledgerId).toEntity()
             )
-            val goal = savingsGoalDao.getById(existing.goalId)?.toDomain()
             if (goal != null && goal.linkedAccountId == null) {
                 val newSaved = (goal.savedAmountCents - existing.amountCents).coerceAtLeast(0L)
                 val newStatus = when {
@@ -1057,9 +1153,10 @@ class RoomSaifuRepository(
     override suspend fun deleteLedgerMember(memberId: Long) {
         val now = System.currentTimeMillis()
         db.withTransaction {
+            val existing = ledgerMemberDao.getById(memberId)
             ledgerMemberDao.deleteById(memberId)
             syncTombstoneDao.upsert(
-                SyncTombstone(SyncEntityType.LEDGER_MEMBER, memberId.toString(), now).toEntity()
+                SyncTombstone(SyncEntityType.LEDGER_MEMBER, memberId.toString(), now, existing?.ledgerId).toEntity()
             )
         }
     }
