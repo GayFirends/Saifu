@@ -614,7 +614,7 @@ public final class SaifuDataStore {
             installmentPlanId: plan.id
         )
         let created = try addTransaction(tx)
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let nowMs = monotonicNowMs(after: plan.updatedAtEpochMs)
         snapshot.installmentPlans[idx].completedPeriods = periodNum
         if periodNum >= plan.totalPeriods {
             snapshot.installmentPlans[idx].status = .completed
@@ -651,7 +651,7 @@ public final class SaifuDataStore {
             installmentPlanId: plan.id
         )
         let created = try addTransaction(tx)
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let nowMs = monotonicNowMs(after: plan.updatedAtEpochMs)
         snapshot.installmentPlans[idx].completedPeriods = plan.totalPeriods
         snapshot.installmentPlans[idx].status = .completed
         snapshot.installmentPlans[idx].updatedAtEpochMs = nowMs
@@ -662,7 +662,7 @@ public final class SaifuDataStore {
 
     public func cancelInstallmentPlan(planId: Int64) {
         if let idx = snapshot.installmentPlans.firstIndex(where: { $0.id == planId }) {
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            let nowMs = monotonicNowMs(after: snapshot.installmentPlans[idx].updatedAtEpochMs)
             snapshot.installmentPlans[idx].status = .cancelled
             snapshot.installmentPlans[idx].updatedAtEpochMs = nowMs
             snapshot.exportedAtEpochMs = nowMs
@@ -755,14 +755,14 @@ public final class SaifuDataStore {
         guard !activeOthers.isEmpty else {
             throw SaifuStoreError.validationFailed("至少需要保留一个启用中的账本")
         }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let nowMs = monotonicNowMs(after: snapshot.ledgers[idx].updatedAtEpochMs)
         let wasDefault = snapshot.ledgers[idx].isDefault
         snapshot.ledgers[idx].isArchived = true
         snapshot.ledgers[idx].isDefault = false
         snapshot.ledgers[idx].updatedAtEpochMs = nowMs
         if wasDefault, let nextIdx = snapshot.ledgers.firstIndex(where: { !$0.isArchived }) {
             snapshot.ledgers[nextIdx].isDefault = true
-            snapshot.ledgers[nextIdx].updatedAtEpochMs = nowMs
+            snapshot.ledgers[nextIdx].updatedAtEpochMs = monotonicNowMs(after: snapshot.ledgers[nextIdx].updatedAtEpochMs)
         }
         snapshot.exportedAtEpochMs = nowMs
         persistIfNeeded()
@@ -770,7 +770,7 @@ public final class SaifuDataStore {
 
     public func unarchiveLedger(id: Int64) {
         guard let idx = snapshot.ledgers.firstIndex(where: { $0.id == id }) else { return }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let nowMs = monotonicNowMs(after: snapshot.ledgers[idx].updatedAtEpochMs)
         snapshot.ledgers[idx].isArchived = false
         snapshot.ledgers[idx].updatedAtEpochMs = nowMs
         snapshot.exportedAtEpochMs = nowMs
@@ -779,7 +779,7 @@ public final class SaifuDataStore {
 
     public func setDefaultLedger(id: Int64) {
         guard snapshot.ledgers.contains(where: { $0.id == id }) else { return }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var maxTs = Int64(Date().timeIntervalSince1970 * 1000)
         for i in snapshot.ledgers.indices {
             let isTarget = snapshot.ledgers[i].id == id
             let changed = snapshot.ledgers[i].isDefault != isTarget || (isTarget && snapshot.ledgers[i].isArchived)
@@ -788,11 +788,17 @@ public final class SaifuDataStore {
                 snapshot.ledgers[i].isArchived = false
             }
             if changed {
-                snapshot.ledgers[i].updatedAtEpochMs = nowMs
+                let ts = monotonicNowMs(after: snapshot.ledgers[i].updatedAtEpochMs)
+                snapshot.ledgers[i].updatedAtEpochMs = ts
+                maxTs = max(maxTs, ts)
             }
         }
-        snapshot.exportedAtEpochMs = nowMs
+        snapshot.exportedAtEpochMs = maxTs
         persistIfNeeded()
+    }
+
+    private func monotonicNowMs(after previous: Int64 = 0) -> Int64 {
+        max(Int64(Date().timeIntervalSince1970 * 1000), previous + 1)
     }
 
     // MARK: - Phase 3: Multi-Currency Rates (F16)

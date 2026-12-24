@@ -4,8 +4,11 @@ import SaifuCore
 struct AppLockOverlayView: View {
     @Environment(SaifuAppState.self) private var appState
     @State private var pinInput: String = ""
+    @State private var isVerifying: Bool = false
+    @State private var lockoutSecondsRemaining: Int = 0
 
     private var lock: AppLockController { appState.appLock }
+    private var isInputDisabled: Bool { isVerifying || lockoutSecondsRemaining > 0 }
 
     var body: some View {
         ZStack {
@@ -36,7 +39,19 @@ struct AppLockOverlayView: View {
                 }
                 .padding(.vertical, 4)
 
-                if let err = lock.lockErrorMessage {
+                if lockoutSecondsRemaining > 0 {
+                    Text("尝试次数过多，请 \(lockoutSecondsRemaining) 秒后再试")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(SaifuTheme.expenseColor)
+                } else if isVerifying {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("正在验证 PIN 码…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let err = lock.lockErrorMessage {
                     Text(err)
                         .font(.caption)
                         .foregroundStyle(SaifuTheme.expenseColor)
@@ -50,12 +65,13 @@ struct AppLockOverlayView: View {
                     SecureField("输入 4–6 位 PIN 码", text: $pinInput)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 220)
+                        .disabled(isInputDisabled)
                         .onSubmit { submitPin() }
 
                     HStack(spacing: 12) {
                         Button("解锁") { submitPin() }
                             .buttonStyle(.borderedProminent)
-                            .disabled(pinInput.count < 4)
+                            .disabled(pinInput.count < 4 || isInputDisabled)
 
                         if lock.biometricEnabled && lock.isBiometricAvailable {
                             Button {
@@ -76,7 +92,7 @@ struct AppLockOverlayView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(pinInput.count < 4)
+                .disabled(pinInput.count < 4 || isInputDisabled)
                 #endif
 
                 Spacer()
@@ -84,8 +100,18 @@ struct AppLockOverlayView: View {
             .padding(24)
         }
         .onAppear {
+            lockoutSecondsRemaining = lock.remainingLockoutSeconds
             if lock.biometricEnabled && lock.isBiometricAvailable {
                 lock.unlockWithBiometrics()
+            }
+        }
+        .task(id: lockoutSecondsRemaining > 0) {
+            while lockoutSecondsRemaining > 0 {
+                try? await Task.sleep(for: .seconds(1))
+                lockoutSecondsRemaining = lock.remainingLockoutSeconds
+                if lockoutSecondsRemaining == 0 {
+                    lock.lockErrorMessage = nil
+                }
             }
         }
     }
@@ -139,9 +165,11 @@ struct AppLockOverlayView: View {
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
+            .disabled(isInputDisabled)
+            .opacity(isInputDisabled ? 0.45 : 1)
         default:
             Button {
-                guard pinInput.count < 6 else { return }
+                guard !isInputDisabled, pinInput.count < 6 else { return }
                 pinInput.append(key)
                 if pinInput.count == 6 {
                     submitPin()
@@ -155,15 +183,20 @@ struct AppLockOverlayView: View {
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
+            .disabled(isInputDisabled)
+            .opacity(isInputDisabled ? 0.45 : 1)
         }
     }
 
     private func submitPin() {
-        guard pinInput.count >= 4 else { return }
-        if lock.unlockWithPin(pinInput) {
+        guard !isInputDisabled, pinInput.count >= 4 else { return }
+        let candidate = pinInput
+        isVerifying = true
+        Task { @MainActor in
+            _ = await lock.unlockWithPinAsync(candidate)
             pinInput = ""
-        } else {
-            pinInput = ""
+            isVerifying = false
+            lockoutSecondsRemaining = lock.remainingLockoutSeconds
         }
     }
 }
@@ -267,6 +300,7 @@ struct PinSetupSheet: View {
     @State private var newPin: String = ""
     @State private var confirmPin: String = ""
     @State private var errorMessage: String?
+    @State private var isSubmitting: Bool = false
 
     private var title: String {
         switch mode {
@@ -311,7 +345,8 @@ struct PinSetupSheet: View {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("确认") { submit() }
+                    Button(isSubmitting ? "处理中…" : "确认") { submit() }
+                        .disabled(isSubmitting)
                 }
             }
         }
@@ -319,60 +354,76 @@ struct PinSetupSheet: View {
     }
 
     private func submit() {
+        guard !isSubmitting else { return }
         let lock = appState.appLock
+        let cur = currentPin
+        let next = newPin
+        let conf = confirmPin
         switch mode {
         case .disable:
             if lock.remainingLockoutSeconds > 0 {
                 errorMessage = "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
                 return
             }
-            if lock.disableLock(currentPin: currentPin) {
-                onCompleted("已关闭应用锁")
-                dismiss()
-            } else {
-                errorMessage = lock.remainingLockoutSeconds > 0
-                    ? "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
-                    : "当前 PIN 码不正确"
+            isSubmitting = true
+            Task { @MainActor in
+                defer { isSubmitting = false }
+                if await lock.disableLockAsync(currentPin: cur) {
+                    onCompleted("已关闭应用锁")
+                    dismiss()
+                } else {
+                    errorMessage = lock.remainingLockoutSeconds > 0
+                        ? "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
+                        : "当前 PIN 码不正确"
+                }
             }
         case .enable:
-            guard PinSecurityHelper.isValidPinFormat(newPin) else {
+            guard PinSecurityHelper.isValidPinFormat(next) else {
                 errorMessage = "PIN 码需为 4 至 6 位纯数字"
                 return
             }
-            guard newPin == confirmPin else {
+            guard next == conf else {
                 errorMessage = "两次输入的 PIN 码不一致"
                 return
             }
-            if lock.enablePin(newPin) {
-                onCompleted("已开启 PIN 应用锁")
-                dismiss()
-            } else {
-                errorMessage = "设置失败，请重试"
+            isSubmitting = true
+            Task { @MainActor in
+                defer { isSubmitting = false }
+                if await lock.enablePinAsync(next) {
+                    onCompleted("已开启 PIN 应用锁")
+                    dismiss()
+                } else {
+                    errorMessage = "设置失败，请重试"
+                }
             }
         case .change:
             if lock.remainingLockoutSeconds > 0 {
                 errorMessage = "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
                 return
             }
-            guard lock.verifyCurrentPin(currentPin) else {
-                errorMessage = lock.remainingLockoutSeconds > 0
-                    ? "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
-                    : "当前 PIN 码不正确"
-                return
-            }
-            guard PinSecurityHelper.isValidPinFormat(newPin) else {
+            guard PinSecurityHelper.isValidPinFormat(next) else {
                 errorMessage = "新 PIN 码需为 4 至 6 位纯数字"
                 return
             }
-            guard newPin == confirmPin else {
+            guard next == conf else {
                 errorMessage = "两次输入的新 PIN 码不一致"
                 return
             }
-            if lock.enablePin(newPin) {
-                onCompleted("PIN 码修改成功")
-                dismiss()
-            } else {
-                errorMessage = "修改失败，请重试"
+            isSubmitting = true
+            Task { @MainActor in
+                defer { isSubmitting = false }
+                guard await lock.verifyCurrentPinAsync(cur) else {
+                    errorMessage = lock.remainingLockoutSeconds > 0
+                        ? "尝试次数过多，请 \(lock.remainingLockoutSeconds) 秒后再试"
+                        : "当前 PIN 码不正确"
+                    return
+                }
+                if await lock.enablePinAsync(next) {
+                    onCompleted("PIN 码修改成功")
+                    dismiss()
+                } else {
+                    errorMessage = "修改失败，请重试"
+                }
             }
         }
     }

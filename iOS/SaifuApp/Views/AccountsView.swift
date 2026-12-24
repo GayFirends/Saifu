@@ -140,7 +140,7 @@ struct AccountsView: View {
                                 Text("分期管理")
                                     .font(.body.weight(.medium))
                                 Text(instSummary.activePlanCount > 0
-                                     ? "\(instSummary.activePlanCount) 笔进行中 · 待还本金 \(MoneyFormatter.formatCents(instSummary.remainingPrincipalCents))"
+                                     ? "\(instSummary.activePlanCount) 笔进行中 · 待还本金 \(appState.formatBaseCents(instSummary.remainingPrincipalCents))"
                                      : "管理信用卡账单分期与免息分期")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -276,7 +276,7 @@ struct AccountsView: View {
                     ProgressView(value: ratio)
                         .tint(barColor)
                     HStack {
-                        Text("已用 \(MoneyFormatter.formatPlainYuan(status.usedCreditCents)) / 额度 \(MoneyFormatter.formatPlainYuan(limit))")
+                        Text("已用 \(appState.formatCents(status.usedCreditCents, currencyCode: acc.currencyCode)) / 额度 \(appState.formatCents(limit, currencyCode: acc.currencyCode))")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                         Spacer()

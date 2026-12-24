@@ -21,9 +21,9 @@ final class AppLockController {
     }
     var lockErrorMessage: String?
 
-    private var lastBackgroundDate: Date?
+    private var lastBackgroundUptime: TimeInterval?
     private var failedAttempts: Int = 0
-    private var lockoutUntil: Date?
+    private var lockoutUntilUptime: TimeInterval?
 
     init() {
         let defaults = UserDefaults.standard
@@ -40,8 +40,15 @@ final class AppLockController {
         self.failedAttempts = defaults.integer(forKey: failedAttemptsKey)
         let savedLockoutTs = defaults.double(forKey: lockoutUntilKey)
         if savedLockoutTs > 0 {
-            let until = Date(timeIntervalSince1970: savedLockoutTs)
-            self.lockoutUntil = until > Date() ? until : nil
+            let remaining = savedLockoutTs - Date().timeIntervalSince1970
+            if remaining > 0 {
+                // Clamp persisted wall-clock remaining duration to max tier (300s) against clock skew
+                let clamped = min(remaining, 300)
+                self.lockoutUntilUptime = ProcessInfo.processInfo.systemUptime + clamped
+            } else {
+                self.lockoutUntilUptime = nil
+                defaults.removeObject(forKey: lockoutUntilKey)
+            }
         }
         self.isLocked = self.isLockEnabled
     }
@@ -64,13 +71,30 @@ final class AppLockController {
     }
 
     var remainingLockoutSeconds: Int {
-        guard let until = lockoutUntil else { return 0 }
-        let rem = Int(ceil(until.timeIntervalSinceNow))
-        return max(rem, 0)
+        guard let until = lockoutUntilUptime else { return 0 }
+        let rem = Int(ceil(until - ProcessInfo.processInfo.systemUptime))
+        if rem <= 0 {
+            lockoutUntilUptime = nil
+            return 0
+        }
+        return rem
     }
 
     func enablePin(_ pin: String) -> Bool {
         guard let hashed = PinSecurityHelper.hashPin(pin) else { return false }
+        return applyEnabledPinHash(hashed)
+    }
+
+    @MainActor
+    func enablePinAsync(_ pin: String) async -> Bool {
+        let hashed: String? = await Task.detached(priority: .userInitiated) {
+            PinSecurityHelper.hashPin(pin)
+        }.value
+        guard let hashed else { return false }
+        return applyEnabledPinHash(hashed)
+    }
+
+    private func applyEnabledPinHash(_ hashed: String) -> Bool {
         guard Self.savePinToKeychain(hashed, service: keychainService, account: keychainPinAccount) else {
             return false
         }
@@ -97,10 +121,46 @@ final class AppLockController {
         return false
     }
 
+    @MainActor
+    func verifyCurrentPinAsync(_ pin: String) async -> Bool {
+        if remainingLockoutSeconds > 0 {
+            return false
+        }
+        let stored = Self.readPinFromKeychain(service: keychainService, account: keychainPinAccount)
+        let (matched, upgradedHash): (Bool, String?) = await Task.detached(priority: .userInitiated) {
+            let ok = PinSecurityHelper.verifyPin(pin, storedHash: stored)
+            let upgraded = (ok && PinSecurityHelper.needsRehash(stored)) ? PinSecurityHelper.hashPin(pin) : nil
+            return (ok, upgraded)
+        }.value
+        if matched {
+            if let upgradedHash {
+                _ = Self.savePinToKeychain(upgradedHash, service: keychainService, account: keychainPinAccount)
+            }
+            resetLockoutState()
+            return true
+        }
+        recordFailedAttempt()
+        return false
+    }
+
     func disableLock(currentPin: String) -> Bool {
         guard verifyCurrentPin(currentPin) else {
             return false
         }
+        applyLockDisabled()
+        return true
+    }
+
+    @MainActor
+    func disableLockAsync(currentPin: String) async -> Bool {
+        guard await verifyCurrentPinAsync(currentPin) else {
+            return false
+        }
+        applyLockDisabled()
+        return true
+    }
+
+    private func applyLockDisabled() {
         Self.deletePinFromKeychain(service: keychainService, account: keychainPinAccount)
         UserDefaults.standard.removeObject(forKey: legacyPinHashKey)
         resetLockoutState()
@@ -108,7 +168,6 @@ final class AppLockController {
         biometricEnabled = false
         isLocked = false
         lockErrorMessage = nil
-        return true
     }
 
     func unlockWithPin(_ pin: String) -> Bool {
@@ -120,6 +179,38 @@ final class AppLockController {
         let stored = Self.readPinFromKeychain(service: keychainService, account: keychainPinAccount)
         if PinSecurityHelper.verifyPin(pin, storedHash: stored) {
             upgradePinHashIfNeeded(pin, storedHash: stored)
+            resetLockoutState()
+            isLocked = false
+            lockErrorMessage = nil
+            return true
+        }
+        recordFailedAttempt()
+        let newRem = remainingLockoutSeconds
+        if newRem > 0 {
+            lockErrorMessage = "PIN 码错误次数过多，请 \(newRem) 秒后再试"
+        } else {
+            lockErrorMessage = "PIN 码不正确，请重试"
+        }
+        return false
+    }
+
+    @MainActor
+    func unlockWithPinAsync(_ pin: String) async -> Bool {
+        let rem = remainingLockoutSeconds
+        if rem > 0 {
+            lockErrorMessage = "尝试次数过多，请 \(rem) 秒后再试"
+            return false
+        }
+        let stored = Self.readPinFromKeychain(service: keychainService, account: keychainPinAccount)
+        let (matched, upgradedHash): (Bool, String?) = await Task.detached(priority: .userInitiated) {
+            let ok = PinSecurityHelper.verifyPin(pin, storedHash: stored)
+            let upgraded = (ok && PinSecurityHelper.needsRehash(stored)) ? PinSecurityHelper.hashPin(pin) : nil
+            return (ok, upgraded)
+        }.value
+        if matched {
+            if let upgradedHash {
+                _ = Self.savePinToKeychain(upgradedHash, service: keychainService, account: keychainPinAccount)
+            }
             resetLockoutState()
             isLocked = false
             lockErrorMessage = nil
@@ -155,15 +246,16 @@ final class AppLockController {
 
     func handleBackgroundTransition() {
         guard isLockEnabled else { return }
-        lastBackgroundDate = Date()
+        lastBackgroundUptime = ProcessInfo.processInfo.systemUptime
     }
 
     func handleForegroundTransition() {
-        guard isLockEnabled, let bg = lastBackgroundDate else { return }
-        if Date().timeIntervalSince(bg) >= backgroundTimeoutSeconds {
+        guard isLockEnabled, let bg = lastBackgroundUptime else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime - bg
+        if elapsed < 0 || elapsed >= backgroundTimeoutSeconds {
             isLocked = true
         }
-        lastBackgroundDate = nil
+        lastBackgroundUptime = nil
     }
 
     // MARK: - Lockout & Migration Helpers
@@ -189,15 +281,15 @@ final class AppLockController {
             } else {
                 lockoutSeconds = 30
             }
-            let until = Date().addingTimeInterval(lockoutSeconds)
-            lockoutUntil = until
-            defaults.set(until.timeIntervalSince1970, forKey: lockoutUntilKey)
+            lockoutUntilUptime = ProcessInfo.processInfo.systemUptime + lockoutSeconds
+            let wallUntil = Date().timeIntervalSince1970 + lockoutSeconds
+            defaults.set(wallUntil, forKey: lockoutUntilKey)
         }
     }
 
     private func resetLockoutState() {
         failedAttempts = 0
-        lockoutUntil = nil
+        lockoutUntilUptime = nil
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: failedAttemptsKey)
         defaults.removeObject(forKey: lockoutUntilKey)
@@ -206,15 +298,27 @@ final class AppLockController {
     // MARK: - Keychain Helpers
 
     private static func savePinToKeychain(_ hash: String, service: String, account: String) -> Bool {
-        deletePinFromKeychain(service: service, account: account)
-        let query: [String: Any] = [
+        let data = Data(hash.utf8)
+        let matchQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: Data(hash.utf8),
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        let updateStatus = SecItemUpdate(matchQuery as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        if updateStatus != errSecItemNotFound {
+            return false
+        }
+        var addQuery = matchQuery
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 
     private static func readPinFromKeychain(service: String, account: String) -> String? {

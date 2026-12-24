@@ -50,14 +50,47 @@ struct AddTransactionView: View {
         self.initialPrefill = initialPrefill
     }
 
+    private var preservedCategoryIds: Set<Int64> {
+        guard let catId = editingTransaction?.categoryId else { return [] }
+        var ids: Set<Int64> = [catId]
+        if let cat = appState.allCategoriesIncludingArchived.first(where: { $0.id == catId }),
+           let parentId = cat.parentId {
+            ids.insert(parentId)
+        }
+        return ids
+    }
+
+    private var preservedAccountIds: Set<Int64> {
+        guard let tx = editingTransaction else { return [] }
+        var ids: Set<Int64> = [tx.accountId]
+        if let toId = tx.toAccountId { ids.insert(toId) }
+        return ids
+    }
+
+    private var selectableAccounts: [Account] {
+        let preserved = preservedAccountIds
+        return appState.allAccountsIncludingArchived.filter { !$0.isArchived || preserved.contains($0.id) }
+    }
+
+    private var selectableTags: [Tag] {
+        let preserved = Set(editingTransaction?.tagIds ?? [])
+        return appState.allTagsIncludingArchived.filter { !$0.isArchived || preserved.contains($0.id) }
+    }
+
     private var filteredParentCategories: [SaifuCore.Category] {
         let target: CategoryType = txType == .income ? .income : .expense
-        return appState.categories.filter { $0.type == target }
+        let preserved = preservedCategoryIds
+        return appState.allCategoriesIncludingArchived.filter {
+            $0.parentId == nil && $0.type == target && (!$0.isArchived || preserved.contains($0.id))
+        }
     }
 
     private var activeSubCategories: [SaifuCore.Category] {
         guard let parentId = selectedParentCategoryId else { return [] }
-        return appState.subCategories(for: parentId)
+        let preserved = preservedCategoryIds
+        return appState.allCategoriesIncludingArchived.filter {
+            $0.parentId == parentId && (!$0.isArchived || preserved.contains($0.id))
+        }
     }
 
     private var editingDetail: TransactionDetail? {
@@ -124,6 +157,9 @@ struct AddTransactionView: View {
                         }
                         if txType != .expense {
                             markPendingReimbursement = false
+                            paidByMemberId = nil
+                            splitExactInputs = [:]
+                            splitPercentageInputs = [:]
                         }
                     }
 
@@ -335,14 +371,14 @@ struct AddTransactionView: View {
                                     .foregroundStyle(SaifuTheme.brandPrimary)
                                 }
 
-                                if appState.tags.isEmpty {
+                                if selectableTags.isEmpty {
                                     Text("暂无标签，可点击右上角快速新建")
                                         .font(.caption2)
                                         .foregroundStyle(.tertiary)
                                 } else {
                                     ScrollView(.horizontal, showsIndicators: false) {
                                         HStack(spacing: 8) {
-                                            ForEach(appState.tags) { tag in
+                                            ForEach(selectableTags) { tag in
                                                 let selected = selectedTagIds.contains(tag.id)
                                                 let tint = Color(hex: tag.colorHex)
                                                 Button {
@@ -462,7 +498,7 @@ struct AddTransactionView: View {
                                     HStack {
                                         Label("对该笔支出发起退款", systemImage: "arrow.uturn.backward.circle")
                                         Spacer()
-                                        Text("可退 \(MoneyFormatter.formatCents(detail.netExpenseCents))")
+                                        Text("可退 \(appState.formatCents(detail.netExpenseCents, currencyCode: detail.transaction.currencyCode))")
                                             .font(.caption.monospacedDigit())
                                             .foregroundStyle(.secondary)
                                         Image(systemName: "chevron.right")
@@ -853,8 +889,8 @@ struct AddTransactionView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Picker(title, selection: selection) {
-                ForEach(appState.accounts) { acc in
-                    Text(acc.name).tag(acc.id)
+                ForEach(selectableAccounts) { acc in
+                    Text(acc.isArchived ? "\(acc.name)（已归档）" : acc.name).tag(acc.id)
                 }
             }
             .labelsHidden()
@@ -873,7 +909,7 @@ struct AddTransactionView: View {
             selectedCurrencyCode = tx.currencyCode
             selectedCategoryId = tx.categoryId
             if let catId = tx.categoryId,
-               let cat = appState.allCategories.first(where: { $0.id == catId }) {
+               let cat = appState.allCategoriesIncludingArchived.first(where: { $0.id == catId }) {
                 selectedParentCategoryId = cat.parentId ?? cat.id
             } else {
                 selectedParentCategoryId = filteredParentCategories.first?.id
@@ -1152,6 +1188,11 @@ struct RefundSheetView: View {
     @State private var note: String = ""
     @State private var errorMessage: String?
 
+    private var selectableReceiveAccounts: [Account] {
+        let origId = detail.transaction.accountId
+        return appState.allAccountsIncludingArchived.filter { !$0.isArchived || $0.id == origId }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -1165,24 +1206,24 @@ struct RefundSheetView: View {
 
                 Section("原支出信息") {
                     LabeledContent("分类", value: detail.categoryDisplayName)
-                    LabeledContent("原支出金额", value: MoneyFormatter.formatCents(detail.transaction.amountCents))
+                    LabeledContent("原支出金额", value: appState.formatCents(detail.transaction.amountCents, currencyCode: detail.transaction.currencyCode))
                     if detail.refundedCents > 0 {
-                        LabeledContent("累计已退", value: MoneyFormatter.formatCents(detail.refundedCents))
+                        LabeledContent("累计已退", value: appState.formatCents(detail.refundedCents, currencyCode: detail.transaction.currencyCode))
                     }
                     LabeledContent("剩余可退上限") {
-                        Text(MoneyFormatter.formatCents(detail.netExpenseCents))
+                        Text(appState.formatCents(detail.netExpenseCents, currencyCode: detail.transaction.currencyCode))
                             .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(SaifuTheme.brandPrimary)
                     }
                 }
 
                 Section("退款入账") {
-                    TextField("退款金额（元）", text: $amountText)
+                    TextField("退款金额（\(detail.transaction.currencyCode)）", text: $amountText)
                         .saifuDecimalKeyboard()
 
                     Picker("退回账户", selection: $receiveAccountId) {
-                        ForEach(appState.accounts) { acc in
-                            Text(acc.name).tag(acc.id)
+                        ForEach(selectableReceiveAccounts) { acc in
+                            Text(acc.isArchived ? "\(acc.name)（已归档）" : acc.name).tag(acc.id)
                         }
                     }
 

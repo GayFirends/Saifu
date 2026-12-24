@@ -13,32 +13,32 @@ struct SaifuApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                MainTabView()
-                    .environment(appState)
-                    .blur(radius: showPrivacyShield ? 18 : 0)
-
-                if showPrivacyShield {
-                    ZStack {
-                        SaifuTheme.windowBackground.opacity(0.92)
-                            .ignoresSafeArea()
-                        VStack(spacing: 12) {
-                            Image(systemName: "lock.shield.fill")
-                                .font(.system(size: 40))
-                                .foregroundStyle(SaifuTheme.brandPrimary)
-                            Text("财簿隐私保护中")
-                                .font(.headline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .transition(.opacity)
-                    .zIndex(90)
-                }
-
                 if appState.appLock.isLocked {
                     AppLockOverlayView()
                         .environment(appState)
                         .transition(.opacity)
                         .zIndex(100)
+                } else {
+                    MainTabView()
+                        .environment(appState)
+                        .blur(radius: showPrivacyShield ? 18 : 0)
+
+                    if showPrivacyShield {
+                        ZStack {
+                            SaifuTheme.windowBackground.opacity(0.92)
+                                .ignoresSafeArea()
+                            VStack(spacing: 12) {
+                                Image(systemName: "lock.shield.fill")
+                                    .font(.system(size: 40))
+                                    .foregroundStyle(SaifuTheme.brandPrimary)
+                                Text("财簿隐私保护中")
+                                    .font(.headline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .transition(.opacity)
+                        .zIndex(90)
+                    }
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: appState.appLock.isLocked)

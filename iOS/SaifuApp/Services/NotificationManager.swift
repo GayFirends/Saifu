@@ -31,7 +31,10 @@ enum NotificationManager {
         }
     }
 
-    static func scheduleCreditCardReminders(statuses: [CreditCardStatus]) async {
+    static func scheduleCreditCardReminders(
+        statuses: [CreditCardStatus],
+        rates: [String: CurrencyRate] = [:]
+    ) async {
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
         let oldCardIds = pending.map(\.identifier).filter { $0.hasPrefix("com.saifu.cc_repay_") }
@@ -47,7 +50,11 @@ enum NotificationManager {
             let remindDate = repayDate.addingDays(-min(max(status.account.reminderDaysBefore, 0), 15))
             let content = UNMutableNotificationContent()
             content.title = "信用卡还款提醒"
-            let amountText = MoneyFormatter.formatCents(status.usedCreditCents)
+            let amountText = CurrencyConverter.formatCents(
+                status.usedCreditCents,
+                currencyCode: status.account.currencyCode,
+                rates: rates
+            )
             content.body = "\(status.account.name)将于 \(repayDate.month)月\(repayDate.day)日到期还款，当前待还 \(amountText)。"
             content.sound = .default
 

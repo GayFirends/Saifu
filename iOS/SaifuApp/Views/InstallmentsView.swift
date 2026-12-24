@@ -125,7 +125,7 @@ struct InstallmentsView: View {
             }
         } message: { plan in
             let rem = InstallmentCalculator.remainingPrincipalCents(plan: plan)
-            let code = appState.accounts.first(where: { $0.id == plan.accountId })?.currencyCode ?? appState.baseCurrencyCode
+            let code = appState.allAccountsIncludingArchived.first(where: { $0.id == plan.accountId })?.currencyCode ?? appState.baseCurrencyCode
             Text("将一次性入账剩余本金 \(appState.formatCents(rem, currencyCode: code))，免除剩余未出账期数的手续费。")
         }
         .alert("提示", isPresented: Binding(
@@ -139,9 +139,9 @@ struct InstallmentsView: View {
     }
 
     private func planCard(_ plan: InstallmentPlan) -> some View {
-        let acc = appState.accounts.first(where: { $0.id == plan.accountId })
+        let acc = appState.allAccountsIncludingArchived.first(where: { $0.id == plan.accountId })
         let planCurrency = acc?.currencyCode ?? appState.baseCurrencyCode
-        let cat = appState.allCategories.first(where: { $0.id == plan.categoryId })
+        let cat = appState.allCategoriesIncludingArchived.first(where: { $0.id == plan.categoryId })
         let progress = plan.totalPeriods > 0 ? Double(plan.completedPeriods) / Double(plan.totalPeriods) : 0
         let nextPeriod = InstallmentCalculator.nextPeriodNumber(plan: plan)
         let nextTotal = nextPeriod.map { InstallmentCalculator.periodTotalCents(plan: plan, periodNumber: $0) }
@@ -295,13 +295,28 @@ struct InstallmentPlanEditorView: View {
     @State private var note: String = ""
     @State private var errorMessage: String?
 
+    private var selectableAccounts: [Account] {
+        let preservedId = plan?.accountId
+        return appState.allAccountsIncludingArchived.filter { !$0.isArchived || $0.id == preservedId }
+    }
+
+    private var selectedAccountCurrency: String {
+        appState.allAccountsIncludingArchived.first(where: { $0.id == accountId })?.currencyCode
+            ?? appState.baseCurrencyCode
+    }
+
     private var expenseCategories: [(id: Int64, label: String)] {
-        var result: [(Int64, String)] = []
+        var result: [(id: Int64, label: String)] = []
         for parent in appState.categories where parent.type == .expense {
-            result.append((parent.id, parent.name))
+            result.append((id: parent.id, label: parent.name))
             for child in appState.subCategories(for: parent.id) {
-                result.append((child.id, "\(parent.name) · \(child.name)"))
+                result.append((id: child.id, label: "\(parent.name) · \(child.name)"))
             }
+        }
+        if let preservedCatId = plan?.categoryId,
+           !result.contains(where: { $0.id == preservedCatId }),
+           let archivedCat = appState.allCategoriesIncludingArchived.first(where: { $0.id == preservedCatId }) {
+            result.append((id: archivedCat.id, label: "\(archivedCat.name)（已归档）"))
         }
         return result
     }
@@ -338,8 +353,8 @@ struct InstallmentPlanEditorView: View {
                     TextField("分期名称（如：MacBook Pro 分期）", text: $name)
 
                     Picker("关联账户", selection: $accountId) {
-                        ForEach(appState.accounts) { acc in
-                            Text(acc.name).tag(acc.id)
+                        ForEach(selectableAccounts) { acc in
+                            Text(acc.isArchived ? "\(acc.name)（已归档）" : acc.name).tag(acc.id)
                         }
                     }
 
@@ -387,11 +402,11 @@ struct InstallmentPlanEditorView: View {
                     let p2 = InstallmentCalculator.periodPrincipalCents(plan: preview, periodNumber: 2)
                     let t1 = InstallmentCalculator.periodTotalCents(plan: preview, periodNumber: 1)
                     Section("分摊预览（首期吸收余数分）") {
-                        LabeledContent("首期应还", value: MoneyFormatter.formatCents(t1))
+                        LabeledContent("首期应还", value: appState.formatCents(t1, currencyCode: selectedAccountCurrency))
                         if p1 != p2 {
-                            LabeledContent("首期本金 / 后续每期本金", value: "\(MoneyFormatter.formatPlainYuan(p1)) / \(MoneyFormatter.formatPlainYuan(p2)) 元")
+                            LabeledContent("首期本金 / 后续每期本金", value: "\(appState.formatCents(p1, currencyCode: selectedAccountCurrency)) / \(appState.formatCents(p2, currencyCode: selectedAccountCurrency))")
                         } else {
-                            LabeledContent("每期本金", value: MoneyFormatter.formatCents(p2))
+                            LabeledContent("每期本金", value: appState.formatCents(p2, currencyCode: selectedAccountCurrency))
                         }
                     }
                 }
@@ -441,6 +456,11 @@ struct InstallmentPlanEditorView: View {
         let startIso = CalendarDate.from(date: startDate).isoString
         let nextDue = InstallmentCalculator.dueDateForPeriod(startDateIso: startIso, periodNumber: completedPeriods + 1).isoString
 
+        let scheduleChanged = plan == nil
+            || plan?.startDateIso != startIso
+            || plan?.completedPeriods != completedPeriods
+        let resolvedNextDue = scheduleChanged ? nextDue : (plan?.nextDueDateIso ?? nextDue)
+
         let model = InstallmentPlan(
             id: plan?.id ?? 0,
             ledgerId: plan?.ledgerId ?? appState.activeLedger.id,
@@ -452,7 +472,7 @@ struct InstallmentPlanEditorView: View {
             completedPeriods: completedPeriods,
             feePerPeriodCents: feeCents,
             startDateIso: startIso,
-            nextDueDateIso: plan?.nextDueDateIso ?? nextDue,
+            nextDueDateIso: resolvedNextDue,
             autoPost: autoPost,
             status: plan?.status ?? .active,
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),

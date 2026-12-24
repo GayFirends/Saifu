@@ -35,8 +35,10 @@ struct CalendarView: View {
         }
         return LedgerAnalytics.toDetails(
             transactions: txs,
-            categories: appState.allCategories,
-            accounts: appState.accounts
+            categories: appState.allCategoriesIncludingArchived,
+            accounts: appState.allAccountsIncludingArchived,
+            tags: appState.allTagsIncludingArchived,
+            allTransactionsForLinking: appState.transactions
         )
     }
 

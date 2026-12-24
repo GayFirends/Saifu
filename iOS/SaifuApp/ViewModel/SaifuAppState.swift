@@ -326,6 +326,14 @@ final class SaifuAppState {
         return store.snapshot.accounts.filter { !$0.isArchived }.sorted { $0.sortOrder < $1.sortOrder }
     }
 
+    var allAccountsIncludingArchived: [Account] {
+        _ = revision
+        return store.snapshot.accounts.sorted {
+            if $0.isArchived != $1.isArchived { return !$0.isArchived }
+            return $0.sortOrder < $1.sortOrder
+        }
+    }
+
     var categories: [SaifuCore.Category] {
         _ = revision
         return store.snapshot.categories.filter { !$0.isArchived && $0.parentId == nil }.sorted { $0.sortOrder < $1.sortOrder }
@@ -343,9 +351,25 @@ final class SaifuAppState {
         return store.snapshot.categories.filter { !$0.isArchived }
     }
 
+    var allCategoriesIncludingArchived: [SaifuCore.Category] {
+        _ = revision
+        return store.snapshot.categories.sorted {
+            if $0.isArchived != $1.isArchived { return !$0.isArchived }
+            return $0.sortOrder < $1.sortOrder
+        }
+    }
+
     var tags: [Tag] {
         _ = revision
         return store.snapshot.tags.filter { !$0.isArchived }.sorted { $0.sortOrder < $1.sortOrder }
+    }
+
+    var allTagsIncludingArchived: [Tag] {
+        _ = revision
+        return store.snapshot.tags.sorted {
+            if $0.isArchived != $1.isArchived { return !$0.isArchived }
+            return $0.sortOrder < $1.sortOrder
+        }
     }
 
     /// All transactions across every ledger (used for global dedup during CSV bill import).
@@ -409,7 +433,13 @@ final class SaifuAppState {
     }
 
     var installmentSummary: InstallmentSummary {
-        InstallmentCalculator.summarize(installmentPlans)
+        let accountsById = Dictionary(uniqueKeysWithValues: store.snapshot.accounts.map { ($0.id, $0) })
+        return InstallmentCalculator.summarize(
+            installmentPlans,
+            accountsById: accountsById,
+            rates: currencyRateMap,
+            baseCurrencyCode: baseCurrencyCode
+        )
     }
 
     var reimbursementSummary: ReimbursementSummary {
@@ -1368,8 +1398,9 @@ final class SaifuAppState {
 
     private func syncCreditCardReminders() {
         let statuses = creditCardStatuses
+        let rates = currencyRateMap
         Task {
-            await NotificationManager.scheduleCreditCardReminders(statuses: statuses)
+            await NotificationManager.scheduleCreditCardReminders(statuses: statuses, rates: rates)
         }
     }
 }

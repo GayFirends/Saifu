@@ -815,17 +815,31 @@ enum WebDavConfigStore {
     // MARK: - Keychain Helpers
 
     private static func saveSecretToKeychain(_ secret: String, account: String) -> Bool {
-        deleteSecretFromKeychain(account: account)
-        guard !secret.isEmpty else { return true }
-        let query: [String: Any] = [
+        guard !secret.isEmpty else {
+            deleteSecretFromKeychain(account: account)
+            return true
+        }
+        let data = Data(secret.utf8)
+        let matchQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: Data(secret.utf8),
+            kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
-        let status = SecItemAdd(query as CFDictionary, nil)
-        return status == errSecSuccess
+        let updateStatus = SecItemUpdate(matchQuery as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
+        if updateStatus != errSecItemNotFound {
+            return false
+        }
+        var addQuery = matchQuery
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
     }
 
     private static func readSecretFromKeychain(account: String) -> String? {

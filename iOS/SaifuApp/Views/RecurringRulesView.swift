@@ -79,9 +79,9 @@ struct RecurringRulesView: View {
     }
 
     private func ruleRow(_ rule: RecurringRule) -> some View {
-        let cat = rule.categoryId.flatMap { id in appState.allCategories.first(where: { $0.id == id }) }
-        let acc = appState.accounts.first(where: { $0.id == rule.accountId })
-        let toAcc = rule.toAccountId.flatMap { id in appState.accounts.first(where: { $0.id == id }) }
+        let cat = rule.categoryId.flatMap { id in appState.allCategoriesIncludingArchived.first(where: { $0.id == id }) }
+        let acc = appState.allAccountsIncludingArchived.first(where: { $0.id == rule.accountId })
+        let toAcc = rule.toAccountId.flatMap { id in appState.allAccountsIncludingArchived.first(where: { $0.id == id }) }
         let iconName = rule.type == .transfer ? "arrow.left.arrow.right" : SaifuTheme.sfSymbol(for: cat?.iconKey ?? "other")
         let iconColor = rule.type == .transfer ? SaifuTheme.transferColor : Color(hex: cat?.colorHex ?? "#0D7A6F")
 
@@ -197,7 +197,7 @@ struct RecurringRulesView: View {
     }
 
     private func formattedAmount(_ rule: RecurringRule) -> String {
-        let code = appState.accounts.first(where: { $0.id == rule.accountId })?.currencyCode ?? appState.baseCurrencyCode
+        let code = appState.allAccountsIncludingArchived.first(where: { $0.id == rule.accountId })?.currencyCode ?? appState.baseCurrencyCode
         let formatted = appState.formatCents(rule.amountCents, currencyCode: code)
         switch rule.type {
         case .expense: return "-" + formatted
@@ -238,14 +238,28 @@ struct RecurringRuleEditorView: View {
     @State private var isEnabled: Bool = true
     @State private var errorMessage: String?
 
+    private var selectableAccounts: [Account] {
+        var preserved: Set<Int64> = []
+        if let rule {
+            preserved.insert(rule.accountId)
+            if let toId = rule.toAccountId { preserved.insert(toId) }
+        }
+        return appState.allAccountsIncludingArchived.filter { !$0.isArchived || preserved.contains($0.id) }
+    }
+
     private var selectableCategories: [(id: Int64, label: String)] {
         let target: CategoryType = type == .income ? .income : .expense
-        var items: [(Int64, String)] = []
+        var items: [(id: Int64, label: String)] = []
         for parent in appState.categories where parent.type == target {
-            items.append((parent.id, parent.name))
+            items.append((id: parent.id, label: parent.name))
             for child in appState.subCategories(for: parent.id) {
-                items.append((child.id, "\(parent.name) · \(child.name)"))
+                items.append((id: child.id, label: "\(parent.name) · \(child.name)"))
             }
+        }
+        if let preservedCatId = rule?.categoryId,
+           !items.contains(where: { $0.id == preservedCatId }),
+           let archivedCat = appState.allCategoriesIncludingArchived.first(where: { $0.id == preservedCatId && $0.type == target }) {
+            items.append((id: archivedCat.id, label: "\(archivedCat.name)（已归档）"))
         }
         return items
     }
@@ -292,15 +306,15 @@ struct RecurringRuleEditorView: View {
                     }
 
                     Picker(type == .transfer ? "转出账户" : "账户", selection: $accountId) {
-                        ForEach(appState.accounts) { acc in
-                            Text(acc.name).tag(acc.id)
+                        ForEach(selectableAccounts) { acc in
+                            Text(acc.isArchived ? "\(acc.name)（已归档）" : acc.name).tag(acc.id)
                         }
                     }
 
                     if type == .transfer {
                         Picker("转入账户", selection: $toAccountId) {
-                            ForEach(appState.accounts) { acc in
-                                Text(acc.name).tag(acc.id)
+                            ForEach(selectableAccounts) { acc in
+                                Text(acc.isArchived ? "\(acc.name)（已归档）" : acc.name).tag(acc.id)
                             }
                         }
                     }
@@ -398,6 +412,17 @@ struct RecurringRuleEditorView: View {
             dayOfWeek: frequency == .weekly ? dayOfWeek : nil
         )
 
+        let effectiveInterval = frequency == .workdays ? 1 : interval
+        let effectiveDom = (frequency == .monthly || frequency == .yearly) ? dayOfMonth : nil
+        let effectiveDow = frequency == .weekly ? dayOfWeek : nil
+        let scheduleChanged = rule == nil
+            || rule?.frequency != frequency
+            || rule?.interval != effectiveInterval
+            || rule?.dayOfMonth != effectiveDom
+            || rule?.dayOfWeek != effectiveDow
+            || rule?.startDateIso != startCal.isoString
+        let resolvedNextRun = scheduleChanged ? initialNext.isoString : (rule?.nextRunDateIso ?? initialNext.isoString)
+
         let updated = RecurringRule(
             id: rule?.id ?? 0,
             ledgerId: rule?.ledgerId ?? appState.activeLedger.id,
@@ -410,12 +435,12 @@ struct RecurringRuleEditorView: View {
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
             tagIds: rule?.tagIds ?? [],
             frequency: frequency,
-            interval: frequency == .workdays ? 1 : interval,
-            dayOfMonth: (frequency == .monthly || frequency == .yearly) ? dayOfMonth : nil,
-            dayOfWeek: frequency == .weekly ? dayOfWeek : nil,
+            interval: effectiveInterval,
+            dayOfMonth: effectiveDom,
+            dayOfWeek: effectiveDow,
             startDateIso: startCal.isoString,
             endDateIso: endCal?.isoString,
-            nextRunDateIso: rule?.nextRunDateIso ?? initialNext.isoString,
+            nextRunDateIso: resolvedNextRun,
             lastRunDateIso: rule?.lastRunDateIso,
             isEnabled: isEnabled,
             createdAtEpochMs: rule?.createdAtEpochMs ?? 0
