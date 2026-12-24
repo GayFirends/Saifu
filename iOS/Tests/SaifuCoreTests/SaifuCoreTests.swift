@@ -1263,4 +1263,183 @@ struct SaifuCoreTests {
             try restoredStore.restoreFromJson(encrypted, passphrase: nil)
         }
     }
+
+    @Test("P0 multi-currency balance deltas, zero-delta shared settlement, binary E2EE, and Schema v2 decoding")
+    func testP0CurrencyDeltasBinaryE2eeAndSchemaV2() throws {
+        let rates: [String: CurrencyRate] = [
+            "CNY": CurrencyRate(currencyCode: "CNY", displayName: "人民币", symbol: "¥", rateToCny: 1.0),
+            "USD": CurrencyRate(currencyCode: "USD", displayName: "美元", symbol: "$", rateToCny: 7.20)
+        ]
+        let accountsById: [Int64: Account] = [
+            1: Account(id: 1, name: "人民币卡", type: .debitCard, balanceCents: 100_000, currencyCode: "CNY"),
+            2: Account(id: 2, name: "美元卡", type: .debitCard, balanceCents: 10_000, currencyCode: "USD")
+        ]
+
+        let fxExpense = Transaction(id: 1, type: .expense, amountCents: 1_000, currencyCode: "USD", categoryId: 1, accountId: 1, occurredAtEpochMs: 1000)
+        #expect(BalanceDeltaCalculator.deltasForInsert(fxExpense, accountsById: accountsById, rates: rates) == [1: -7_200])
+
+        let fxTransfer = Transaction(id: 2, type: .transfer, amountCents: 1_000, currencyCode: "USD", accountId: 1, toAccountId: 2, occurredAtEpochMs: 1000)
+        #expect(BalanceDeltaCalculator.deltasForInsert(fxTransfer, accountsById: accountsById, rates: rates) == [1: -7_200, 2: 1_000])
+
+        let settlement = Transaction(
+            id: 3,
+            ledgerId: 2,
+            type: .transfer,
+            amountCents: 12_000,
+            accountId: 1,
+            toAccountId: 1,
+            occurredAtEpochMs: 2000,
+            note: "共享账本结算",
+            paidByMemberId: 2,
+            splits: [TransactionSplit(memberId: 1, amountCents: 12_000)]
+        )
+        #expect(BalanceDeltaCalculator.validateTransaction(settlement) == nil)
+        #expect(BalanceDeltaCalculator.deltasForInsert(settlement, accountsById: accountsById, rates: rates).isEmpty)
+
+        // Strict envelope detection ignores notes containing SAIFU_E2EE_V1
+        let fakePlain = #"{"schemaVersion":5,"exportedAtEpochMs":1,"transactions":[{"note":"SAIFU_E2EE_V1"}]}"#
+        #expect(SnapshotCryptoCodec.isEncryptedEnvelope(fakePlain) == false)
+
+        // Binary E2EE round-trip for receipt attachments
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4])
+        let enc = try SnapshotCryptoCodec.encryptBytes(jpeg, passphrase: "attach-pass")
+        #expect(SnapshotCryptoCodec.isEncryptedBinary(enc) == true)
+        #expect(SnapshotCryptoCodec.isEncryptedBinary(jpeg) == false)
+        let dec = try SnapshotCryptoCodec.decryptBytes(enc, passphrase: "attach-pass")
+        #expect(dec == jpeg)
+
+        // Schema v2 JSON without ledgerId / optional fields on RecurringRule & InstallmentPlan must decode cleanly
+        let schemaV2Json = """
+        {
+          "schemaVersion": 2,
+          "exportedAtEpochMs": 1000,
+          "accounts": [],
+          "categories": [],
+          "budgets": [],
+          "transactions": [],
+          "recurringRules": [
+            {"id": 1, "name": "房租", "type": "EXPENSE", "amountCents": 300000, "accountId": 1, "startDateIso": "2026-01-01", "nextRunDateIso": "2026-02-01"}
+          ],
+          "installmentPlans": [
+            {"id": 1, "name": "电脑", "accountId": 1, "categoryId": 1, "totalPrincipalCents": 600000, "totalPeriods": 6, "startDateIso": "2026-01-01", "nextDueDateIso": "2026-02-01"}
+          ]
+        }
+        """
+        let v2Decoded = try JsonBackupCodec.decode(schemaV2Json)
+        #expect(v2Decoded.recurringRules.first?.ledgerId == 1)
+        #expect(v2Decoded.installmentPlans.first?.ledgerId == 1)
+    }
+
+    @Test("P0 SnapshotMerger & SharedLedgerCalculator handle collisions, FK cascade, tombstones, and attachment GC")
+    func testP0MergeCollisionAndSharedRoomIsolation() {
+        let localAcc = Account(id: 10, name: "本地新卡", type: .debitCard, balanceCents: 10_000, createdAtEpochMs: 1000, updatedAtEpochMs: 1000)
+        let remoteAcc = Account(id: 10, name: "远端新卡", type: .debitCard, balanceCents: 20_000, createdAtEpochMs: 2000, updatedAtEpochMs: 2000)
+        let orphanHash = String(repeating: "a", count: 64)
+
+        let local = BackupSnapshot(
+            exportedAtEpochMs: 5000,
+            accounts: DefaultSeedData.defaultAccounts(nowEpochMs: 500) + [localAcc],
+            categories: DefaultSeedData.defaultCategories(),
+            budgets: [],
+            transactions: [
+                Transaction(id: 1, type: .expense, amountCents: 1_000, categoryId: 1, accountId: 10, occurredAtEpochMs: 1000, note: "本地支出", createdAtEpochMs: 1000, updatedAtEpochMs: 1000)
+            ],
+            attachments: [
+                AttachmentManifestItem(sha256: orphanHash, fileName: "\(orphanHash).jpg", sizeBytes: 123, updatedAtEpochMs: 1000)
+            ],
+            savingsGoals: [
+                SavingsGoal(id: 1, name: "旅行", targetAmountCents: 100_000, savedAmountCents: 10_000, createdAtEpochMs: 1000, updatedAtEpochMs: 2000)
+            ],
+            savingsContributions: [
+                SavingsContribution(id: 1, goalId: 1, amountCents: 10_000, occurredAtEpochMs: 1500, createdAtEpochMs: 1500, updatedAtEpochMs: 1500)
+            ]
+        )
+        let remote = BackupSnapshot(
+            exportedAtEpochMs: 6000,
+            accounts: DefaultSeedData.defaultAccounts(nowEpochMs: 500) + [remoteAcc],
+            categories: DefaultSeedData.defaultCategories(),
+            budgets: [],
+            transactions: [
+                Transaction(id: 1, type: .expense, amountCents: 5_000, categoryId: 1, accountId: 10, occurredAtEpochMs: 2000, note: "远端支出", createdAtEpochMs: 2000, updatedAtEpochMs: 2000),
+                Transaction(id: 2, type: .refund, amountCents: 1_000, categoryId: 1, accountId: 10, occurredAtEpochMs: 2500, note: "远端退款", createdAtEpochMs: 2500, updatedAtEpochMs: 2500, relatedTransactionId: 1)
+            ],
+            savingsGoals: [
+                SavingsGoal(id: 1, name: "旅行", targetAmountCents: 100_000, savedAmountCents: 25_000, createdAtEpochMs: 1000, updatedAtEpochMs: 3000)
+            ],
+            savingsContributions: [
+                SavingsContribution(id: 2, goalId: 1, amountCents: 25_000, occurredAtEpochMs: 3000, createdAtEpochMs: 3000, updatedAtEpochMs: 3000)
+            ]
+        )
+
+        let merged = SnapshotMerger.merge(local: local, remote: remote, nowEpochMs: 7000).mergedSnapshot
+        let remappedAcc = merged.accounts.first(where: { $0.name == "远端新卡" })
+        #expect(remappedAcc != nil && remappedAcc!.id != 10)
+        let remoteExp = merged.transactions.first(where: { $0.note == "远端支出" })
+        let remoteRef = merged.transactions.first(where: { $0.note == "远端退款" })
+        #expect(remoteExp != nil && remoteExp!.id != 1)
+        #expect(remoteExp?.accountId == remappedAcc?.id)
+        #expect(remoteRef?.relatedTransactionId == remoteExp?.id)
+        #expect(merged.savingsGoals.first?.savedAmountCents == 35_000)
+        #expect(merged.attachments.isEmpty)
+
+        // Shared room tombstone isolation + collision remapping + account balance reconciliation
+        let sharedLedger = Ledger(id: 2, name: "合租账本", baseCurrencyCode: "CNY", isShared: true, sharedRoomCode: "ROOM-99")
+        let localFull = BackupSnapshot(
+            exportedAtEpochMs: 5000,
+            accounts: DefaultSeedData.defaultAccounts(nowEpochMs: 500),
+            categories: DefaultSeedData.defaultCategories(),
+            budgets: [],
+            transactions: [
+                Transaction(id: 1, ledgerId: 1, type: .expense, amountCents: 3_000, categoryId: 1, accountId: 1, occurredAtEpochMs: 1000, note: "私密记录", createdAtEpochMs: 1000, updatedAtEpochMs: 1000),
+                Transaction(id: 50, ledgerId: 2, type: .expense, amountCents: 2_000, categoryId: 1, accountId: 1, occurredAtEpochMs: 2000, note: "本地共享", createdAtEpochMs: 2000, updatedAtEpochMs: 2000)
+            ],
+            ledgers: DefaultSeedData.defaultLedgers(nowEpochMs: 500) + [sharedLedger],
+            tombstones: [
+                SyncTombstone(entityType: .transaction, entityKey: "99", deletedAtEpochMs: 4000, ledgerId: 1),
+                SyncTombstone(entityType: .transaction, entityKey: "88", deletedAtEpochMs: 4000, ledgerId: 2)
+            ],
+            ledgerMembers: [
+                LedgerMember(id: 1, ledgerId: 2, name: "Alice", isOwner: true, createdAtEpochMs: 1000, updatedAtEpochMs: 1000)
+            ]
+        )
+        let extracted = SharedLedgerCalculator.extractSharedLedgerSnapshot(fullSnapshot: localFull, ledgerId: 2, nowEpochMs: 5500)
+        #expect(extracted.tombstones.count == 1 && extracted.tombstones.first?.entityKey == "88")
+
+        let remoteRoom = BackupSnapshot(
+            exportedAtEpochMs: 6000,
+            accounts: [],
+            categories: DefaultSeedData.defaultCategories(),
+            budgets: [],
+            transactions: [
+                Transaction(
+                    id: 50,
+                    ledgerId: 2,
+                    type: .expense,
+                    amountCents: 4_000,
+                    categoryId: 1,
+                    accountId: 1,
+                    occurredAtEpochMs: 3000,
+                    note: "室友共享",
+                    createdAtEpochMs: 3000,
+                    updatedAtEpochMs: 3000,
+                    paidByMemberId: 1,
+                    splits: [TransactionSplit(memberId: 1, amountCents: 4_000)]
+                )
+            ],
+            ledgers: [sharedLedger],
+            tombstones: [SyncTombstone(entityType: .transaction, entityKey: "1", deletedAtEpochMs: 5000)],
+            ledgerMembers: [LedgerMember(id: 1, ledgerId: 2, name: "Bob", createdAtEpochMs: 2500, updatedAtEpochMs: 2500)]
+        )
+        let roomMerged = SharedLedgerCalculator.mergeSharedLedgerSnapshot(localFull: localFull, remoteRoom: remoteRoom, ledgerId: 2, nowEpochMs: 7000).mergedSnapshot
+        let hasPrivate = roomMerged.transactions.contains { $0.id == 1 && $0.ledgerId == 1 && $0.note == "私密记录" }
+        #expect(hasPrivate)
+        #expect(roomMerged.transactions.filter { $0.ledgerId == 2 }.count == 2)
+        #expect(roomMerged.ledgerMembers.filter { $0.ledgerId == 2 }.count == 2)
+        let bob = roomMerged.ledgerMembers.first(where: { $0.name == "Bob" })
+        let bobTx = roomMerged.transactions.first(where: { $0.note == "室友共享" })
+        #expect(bob != nil && bobTx?.paidByMemberId == bob?.id && bobTx?.splits.first?.memberId == bob?.id)
+        let origBal = localFull.accounts.first(where: { $0.id == 1 })!.balanceCents
+        let newBal = roomMerged.accounts.first(where: { $0.id == 1 })!.balanceCents
+        #expect(newBal == origBal - 4_000)
+    }
 }

@@ -10,10 +10,10 @@ public enum LedgerAnalytics {
         allTransactionsForLinking: [Transaction]? = nil
     ) -> [TransactionDetail] {
         let linkSource = allTransactionsForLinking ?? transactions
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
-        let accountMap = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
-        let tagMap = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0) })
-        let txById = Dictionary(uniqueKeysWithValues: linkSource.map { ($0.id, $0) })
+        let categoryMap = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let accountMap = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let tagMap = Dictionary(tags.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let txById = Dictionary(linkSource.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         var refundSumByOriginalId: [Int64: Int64] = [:]
         for tx in linkSource where tx.type == .refund {
@@ -219,7 +219,7 @@ public enum LedgerAnalytics {
         baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
         rates: [String: CurrencyRate] = [:]
     ) -> [BudgetProgress] {
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let categoryMap = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         // Net expense per category (rollup child categories to parent)
         var totalNetExpense: Int64 = 0
@@ -292,7 +292,7 @@ public enum LedgerAnalytics {
         baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
         rates: [String: CurrencyRate] = [:]
     ) -> StatisticsReport {
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let categoryMap = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let relevant = transactions.filter { tx in
             if type == .expense {
                 return tx.type == .expense || tx.type == .refund
@@ -377,7 +377,7 @@ public enum LedgerAnalytics {
         baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
         rates: [String: CurrencyRate] = [:]
     ) -> StatisticsReport {
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let categoryMap = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let relevant = transactions.filter { tx in
             if type == .expense {
                 return tx.type == .expense || tx.type == .refund
@@ -466,7 +466,7 @@ public enum LedgerAnalytics {
         let startMonth = (safeQuarter - 1) * 3 + 1
         let endMonth = startMonth + 2
 
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let categoryMap = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let relevant = transactions.filter { tx in
             let date = Date(timeIntervalSince1970: Double(tx.occurredAtEpochMs) / 1000.0)
             let y = calendar.component(.year, from: date)
@@ -542,7 +542,7 @@ public enum LedgerAnalytics {
         let e0 = calendar.startOfDay(for: max(startDate, endDateInclusive))
         let endExclusive = calendar.date(byAdding: .day, value: 1, to: e0) ?? e0
 
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let categoryMap = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let relevant = transactions.filter { tx in
             let d = Date(timeIntervalSince1970: Double(tx.occurredAtEpochMs) / 1000.0)
             guard d >= s0 && d < endExclusive else { return false }
@@ -777,8 +777,8 @@ public enum LedgerAnalytics {
     ) -> [NetWorthPoint] {
         let count = min(max(monthsCount, 1), 36)
         let includedAccounts = accounts.filter { !$0.isArchived && $0.includeInNetWorth }
-        let accountMeta = Dictionary(uniqueKeysWithValues: includedAccounts.map { ($0.id, $0) })
-        var runningBalances = Dictionary(uniqueKeysWithValues: includedAccounts.map { ($0.id, $0.balanceCents) })
+        let accountMeta = Dictionary(includedAccounts.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        var runningBalances = Dictionary(includedAccounts.map { ($0.id, $0.balanceCents) }, uniquingKeysWith: { _, last in last })
 
         let sortedTxs = allTransactions.sorted { $0.occurredAtEpochMs > $1.occurredAtEpochMs }
         var txCursor = 0
@@ -792,7 +792,7 @@ public enum LedgerAnalytics {
 
             while txCursor < sortedTxs.count && sortedTxs[txCursor].occurredAtEpochMs >= cutoffExclusiveMs {
                 let tx = sortedTxs[txCursor]
-                for (accId, reverseDelta) in BalanceDeltaCalculator.deltasForDelete(tx) {
+                for (accId, reverseDelta) in BalanceDeltaCalculator.deltasForDelete(tx, accountsById: accountMeta, rates: rates) {
                     if let current = runningBalances[accId] {
                         runningBalances[accId] = current + reverseDelta
                     }
@@ -838,7 +838,7 @@ public enum LedgerAnalytics {
         baseCurrencyCode: String = CurrencyConverter.defaultCurrency,
         rates: [String: CurrencyRate] = [:]
     ) -> CashFlowSankeyData {
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let categoryMap = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         var incomeByCat: [Int64: Int64] = [:]
         var expenseByCat: [Int64: Int64] = [:]

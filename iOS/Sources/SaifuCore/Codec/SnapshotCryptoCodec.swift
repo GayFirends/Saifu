@@ -38,10 +38,87 @@ public enum SnapshotCryptoCodec {
 
     public static func isEncryptedEnvelope(_ rawPayload: String) -> Bool {
         let trimmed = rawPayload.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("{") else { return false }
-        return trimmed.contains("\"\(EncryptedBackupEnvelope.formatV1)\"")
-            && trimmed.contains("\"ciphertextBase64\"")
-            && trimmed.contains("\"tagBase64\"")
+        guard trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8) else { return false }
+        guard let env = try? JSONDecoder().decode(EncryptedBackupEnvelope.self, from: data) else {
+            return false
+        }
+        return env.format == EncryptedBackupEnvelope.formatV1
+            && !env.ciphertextBase64.isEmpty
+            && !env.tagBase64.isEmpty
+    }
+
+    public static func isEncryptedBinary(_ payload: Data) -> Bool {
+        guard payload.first == UInt8(ascii: "{"),
+              let text = String(data: payload, encoding: .utf8) else {
+            return false
+        }
+        return isEncryptedEnvelope(text)
+    }
+
+    public static func encryptBytes(
+        _ plaintext: Data,
+        passphrase: String,
+        schemaVersion: Int = BackupSnapshot.currentSchemaVersion,
+        nowEpochMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) throws -> Data {
+        let salt = randomBytes(count: saltLength)
+        let nonce = randomBytes(count: nonceLength)
+        let envelope = try encryptBytesDeterministic(
+            plaintext: plaintext,
+            passphrase: passphrase,
+            salt: salt,
+            nonce: nonce,
+            iterations: EncryptedBackupEnvelope.defaultIterations,
+            schemaVersion: schemaVersion,
+            nowEpochMs: nowEpochMs
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(envelope)
+    }
+
+    public static func decryptBytes(
+        _ envelopeData: Data,
+        passphrase: String
+    ) throws -> Data {
+        guard !passphrase.isEmpty else {
+            throw SnapshotCryptoError.emptyPassphrase
+        }
+        let envelope = try JSONDecoder().decode(EncryptedBackupEnvelope.self, from: envelopeData)
+        guard envelope.format == EncryptedBackupEnvelope.formatV1 else {
+            throw SnapshotCryptoError.unsupportedFormat(envelope.format)
+        }
+        guard envelope.kdf == EncryptedBackupEnvelope.kdfPbkdf2Sha256 else {
+            throw SnapshotCryptoError.unsupportedFormat(envelope.kdf)
+        }
+        guard envelope.cipher == EncryptedBackupEnvelope.cipherAes256Gcm else {
+            throw SnapshotCryptoError.unsupportedFormat(envelope.cipher)
+        }
+        guard (10_000...2_000_000).contains(envelope.iterations) else {
+            throw SnapshotCryptoError.invalidParameters("无效的 PBKDF2 迭代次数：\(envelope.iterations)")
+        }
+
+        guard let salt = Data(base64Encoded: envelope.saltBase64),
+              let nonceData = Data(base64Encoded: envelope.nonceBase64),
+              let ciphertext = Data(base64Encoded: envelope.ciphertextBase64),
+              let tag = Data(base64Encoded: envelope.tagBase64),
+              salt.count == saltLength,
+              nonceData.count == nonceLength,
+              tag.count == tagLength else {
+            throw SnapshotCryptoError.invalidParameters("加密备份字段解码失败或长度无效")
+        }
+
+        let keyData = try deriveKey(passphrase: passphrase, salt: salt, iterations: envelope.iterations)
+        let key = SymmetricKey(data: keyData)
+        do {
+            let nonce = try AES.GCM.Nonce(data: nonceData)
+            let sealedBox = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
+            return try AES.GCM.open(sealedBox, using: key)
+        } catch let e as SnapshotCryptoError {
+            throw e
+        } catch {
+            throw SnapshotCryptoError.decryptionFailed
+        }
     }
 
     public static func encryptJson(
@@ -53,20 +130,12 @@ public enum SnapshotCryptoCodec {
         guard let plainData = plaintextJson.data(using: .utf8) else {
             throw SnapshotCryptoError.invalidUtf8
         }
-        let salt = randomBytes(count: saltLength)
-        let nonce = randomBytes(count: nonceLength)
-        let envelope = try encryptBytesDeterministic(
-            plaintext: plainData,
+        let encoded = try encryptBytes(
+            plainData,
             passphrase: passphrase,
-            salt: salt,
-            nonce: nonce,
-            iterations: EncryptedBackupEnvelope.defaultIterations,
             schemaVersion: schemaVersion,
             nowEpochMs: nowEpochMs
         )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let encoded = try encoder.encode(envelope)
         guard let str = String(data: encoded, encoding: .utf8) else {
             throw SnapshotCryptoError.invalidUtf8
         }
@@ -97,44 +166,11 @@ public enum SnapshotCryptoCodec {
         guard let data = envelopeJson.data(using: .utf8) else {
             throw SnapshotCryptoError.invalidUtf8
         }
-        let envelope = try JSONDecoder().decode(EncryptedBackupEnvelope.self, from: data)
-        guard envelope.format == EncryptedBackupEnvelope.formatV1 else {
-            throw SnapshotCryptoError.unsupportedFormat(envelope.format)
+        let decrypted = try decryptBytes(data, passphrase: passphrase)
+        guard let text = String(data: decrypted, encoding: .utf8) else {
+            throw SnapshotCryptoError.invalidUtf8
         }
-        guard envelope.kdf == EncryptedBackupEnvelope.kdfPbkdf2Sha256 else {
-            throw SnapshotCryptoError.unsupportedFormat(envelope.kdf)
-        }
-        guard envelope.cipher == EncryptedBackupEnvelope.cipherAes256Gcm else {
-            throw SnapshotCryptoError.unsupportedFormat(envelope.cipher)
-        }
-        guard (10_000...2_000_000).contains(envelope.iterations) else {
-            throw SnapshotCryptoError.invalidParameters("无效的 PBKDF2 迭代次数：\(envelope.iterations)")
-        }
-
-        guard let salt = Data(base64Encoded: envelope.saltBase64),
-              let nonceData = Data(base64Encoded: envelope.nonceBase64),
-              let ciphertext = Data(base64Encoded: envelope.ciphertextBase64),
-              let tag = Data(base64Encoded: envelope.tagBase64),
-              nonceData.count == nonceLength,
-              tag.count == tagLength else {
-            throw SnapshotCryptoError.invalidParameters("加密备份字段解码失败或长度无效")
-        }
-
-        let keyData = try deriveKey(passphrase: passphrase, salt: salt, iterations: envelope.iterations)
-        let key = SymmetricKey(data: keyData)
-        do {
-            let nonce = try AES.GCM.Nonce(data: nonceData)
-            let sealedBox = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
-            let decrypted = try AES.GCM.open(sealedBox, using: key)
-            guard let text = String(data: decrypted, encoding: .utf8) else {
-                throw SnapshotCryptoError.invalidUtf8
-            }
-            return text
-        } catch let e as SnapshotCryptoError {
-            throw e
-        } catch {
-            throw SnapshotCryptoError.decryptionFailed
-        }
+        return text
     }
 
     public static func decryptSnapshot(
@@ -163,6 +199,9 @@ public enum SnapshotCryptoCodec {
     ) throws -> EncryptedBackupEnvelope {
         guard !passphrase.isEmpty else {
             throw SnapshotCryptoError.emptyPassphrase
+        }
+        guard (10_000...2_000_000).contains(iterations) else {
+            throw SnapshotCryptoError.invalidParameters("无效的 PBKDF2 迭代次数：\(iterations)")
         }
         guard salt.count == saltLength else {
             throw SnapshotCryptoError.invalidParameters("Salt 必须为 \(saltLength) 字节")

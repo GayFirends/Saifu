@@ -34,9 +34,45 @@ object SnapshotCryptoCodec {
     fun isEncryptedEnvelope(rawPayload: String): Boolean {
         val trimmed = rawPayload.trim()
         if (!trimmed.startsWith("{")) return false
-        return trimmed.contains("\"${EncryptedBackupEnvelope.FORMAT_V1}\"") &&
-            trimmed.contains("\"ciphertextBase64\"") &&
-            trimmed.contains("\"tagBase64\"")
+        return runCatching {
+            val env = json.decodeFromString<EncryptedBackupEnvelope>(trimmed)
+            env.format == EncryptedBackupEnvelope.FORMAT_V1 &&
+                env.ciphertextBase64.isNotBlank() &&
+                env.tagBase64.isNotBlank()
+        }.getOrDefault(false)
+    }
+
+    fun isEncryptedBinary(payload: ByteArray): Boolean {
+        if (payload.isEmpty() || payload[0] != '{'.code.toByte()) return false
+        val text = runCatching { String(payload, Charsets.UTF_8) }.getOrNull() ?: return false
+        return isEncryptedEnvelope(text)
+    }
+
+    fun encryptBytes(
+        plaintext: ByteArray,
+        passphrase: String,
+        schemaVersion: Int = BackupSnapshot.CURRENT_SCHEMA_VERSION,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Result<ByteArray> = runCatching {
+        val salt = ByteArray(SALT_LENGTH_BYTES).also { random.nextBytes(it) }
+        val nonce = ByteArray(NONCE_LENGTH_BYTES).also { random.nextBytes(it) }
+        val envelope = encryptBytesDeterministic(
+            plaintext = plaintext,
+            passphrase = passphrase,
+            salt = salt,
+            nonce = nonce,
+            iterations = EncryptedBackupEnvelope.DEFAULT_ITERATIONS,
+            schemaVersion = schemaVersion,
+            nowEpochMs = nowEpochMs
+        )
+        json.encodeToString(envelope).toByteArray(Charsets.UTF_8)
+    }
+
+    fun decryptBytes(
+        envelopeBytes: ByteArray,
+        passphrase: String
+    ): Result<ByteArray> = runCatching {
+        decryptEnvelopeToBytes(String(envelopeBytes, Charsets.UTF_8), passphrase)
     }
 
     fun encryptJson(
@@ -45,18 +81,13 @@ object SnapshotCryptoCodec {
         schemaVersion: Int = BackupSnapshot.CURRENT_SCHEMA_VERSION,
         nowEpochMs: Long = System.currentTimeMillis()
     ): Result<String> = runCatching {
-        val salt = ByteArray(SALT_LENGTH_BYTES).also { random.nextBytes(it) }
-        val nonce = ByteArray(NONCE_LENGTH_BYTES).also { random.nextBytes(it) }
-        val envelope = encryptBytesDeterministic(
+        val bytes = encryptBytes(
             plaintext = plaintextJson.toByteArray(Charsets.UTF_8),
             passphrase = passphrase,
-            salt = salt,
-            nonce = nonce,
-            iterations = EncryptedBackupEnvelope.DEFAULT_ITERATIONS,
             schemaVersion = schemaVersion,
             nowEpochMs = nowEpochMs
-        )
-        json.encodeToString(envelope)
+        ).getOrThrow()
+        String(bytes, Charsets.UTF_8)
     }
 
     fun encryptSnapshot(
@@ -77,6 +108,13 @@ object SnapshotCryptoCodec {
         envelopeJson: String,
         passphrase: String
     ): Result<String> = runCatching {
+        String(decryptEnvelopeToBytes(envelopeJson, passphrase), Charsets.UTF_8)
+    }
+
+    private fun decryptEnvelopeToBytes(
+        envelopeJson: String,
+        passphrase: String
+    ): ByteArray {
         require(passphrase.isNotEmpty()) { "请输入端到端加密口令" }
         val envelope = json.decodeFromString<EncryptedBackupEnvelope>(envelopeJson)
         require(envelope.format == EncryptedBackupEnvelope.FORMAT_V1) {
@@ -96,6 +134,7 @@ object SnapshotCryptoCodec {
         val nonce = Base64.getDecoder().decode(envelope.nonceBase64)
         val ciphertext = Base64.getDecoder().decode(envelope.ciphertextBase64)
         val tag = Base64.getDecoder().decode(envelope.tagBase64)
+        require(salt.size == SALT_LENGTH_BYTES) { "加密 Salt 长度无效" }
         require(nonce.size == NONCE_LENGTH_BYTES) { "加密 Nonce 长度无效" }
         require(tag.size == TAG_LENGTH_BYTES) { "加密认证标签长度无效" }
 
@@ -107,12 +146,11 @@ object SnapshotCryptoCodec {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         val spec = GCMParameterSpec(TAG_LENGTH_BYTES * 8, nonce)
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), spec)
-        val plainBytes = try {
+        return try {
             cipher.doFinal(combined)
         } catch (e: Exception) {
             throw IllegalArgumentException("解密失败：加密口令不正确或数据已被篡改", e)
         }
-        String(plainBytes, Charsets.UTF_8)
     }
 
     fun decryptSnapshot(
@@ -142,6 +180,7 @@ object SnapshotCryptoCodec {
         nowEpochMs: Long = 0L
     ): EncryptedBackupEnvelope {
         require(passphrase.isNotEmpty()) { "加密口令不能为空" }
+        require(iterations in 10_000..2_000_000) { "无效的 PBKDF2 迭代次数：$iterations" }
         require(salt.size == SALT_LENGTH_BYTES) { "Salt 必须为 $SALT_LENGTH_BYTES 字节" }
         require(nonce.size == NONCE_LENGTH_BYTES) { "Nonce 必须为 $NONCE_LENGTH_BYTES 字节" }
 

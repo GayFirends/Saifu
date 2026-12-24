@@ -10,9 +10,9 @@ public enum CsvBackupCodec {
         timeZone: TimeZone = .current,
         tags: [Tag] = []
     ) -> String {
-        let categoryMap = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
-        let accountMap = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
-        let tagMap = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0) })
+        let categoryMap = Dictionary(categories.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let accountMap = Dictionary(accounts.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        let tagMap = Dictionary(tags.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"

@@ -12,10 +12,11 @@ public enum BalanceDeltaCalculator {
             }
             return nil
         case .transfer:
+            let isSharedSettlement = tx.paidByMemberId != nil && !tx.splits.isEmpty
             guard let toId = tx.toAccountId, toId > 0 else {
                 return "请选择转入账户"
             }
-            if toId == tx.accountId {
+            if toId == tx.accountId && !isSharedSettlement {
                 return "转出账户和转入账户不能相同"
             }
             return nil
@@ -49,33 +50,95 @@ public enum BalanceDeltaCalculator {
         return nil
     }
 
-    public static func deltasForInsert(_ tx: Transaction) -> [Int64: Int64] {
+    private static func convertForAccount(
+        amountCents: Int64,
+        txCurrency: String,
+        accountId: Int64,
+        accountsById: [Int64: Account],
+        rates: [String: CurrencyRate]
+    ) -> Int64 {
+        guard let accountCurrency = accountsById[accountId]?.currencyCode else {
+            return amountCents
+        }
+        if accountCurrency.caseInsensitiveCompare(txCurrency) == .orderedSame {
+            return amountCents
+        }
+        return CurrencyConverter.convertCents(
+            amountCents: amountCents,
+            fromCurrency: txCurrency,
+            toCurrency: accountCurrency,
+            rates: rates
+        )
+    }
+
+    public static func deltasForInsert(
+        _ tx: Transaction,
+        accountsById: [Int64: Account] = [:],
+        rates: [String: CurrencyRate] = [:]
+    ) -> [Int64: Int64] {
         switch tx.type {
         case .expense:
-            return [tx.accountId: -tx.amountCents]
+            let delta = convertForAccount(
+                amountCents: tx.amountCents,
+                txCurrency: tx.currencyCode,
+                accountId: tx.accountId,
+                accountsById: accountsById,
+                rates: rates
+            )
+            return [tx.accountId: -delta]
         case .income, .refund:
-            return [tx.accountId: tx.amountCents]
+            let delta = convertForAccount(
+                amountCents: tx.amountCents,
+                txCurrency: tx.currencyCode,
+                accountId: tx.accountId,
+                accountsById: accountsById,
+                rates: rates
+            )
+            return [tx.accountId: delta]
         case .transfer:
             guard let targetId = tx.toAccountId, targetId != tx.accountId else {
                 return [:]
             }
+            let outDelta = convertForAccount(
+                amountCents: tx.amountCents,
+                txCurrency: tx.currencyCode,
+                accountId: tx.accountId,
+                accountsById: accountsById,
+                rates: rates
+            )
+            let inDelta = convertForAccount(
+                amountCents: tx.amountCents,
+                txCurrency: tx.currencyCode,
+                accountId: targetId,
+                accountsById: accountsById,
+                rates: rates
+            )
             return [
-                tx.accountId: -tx.amountCents,
-                targetId: tx.amountCents
+                tx.accountId: -outDelta,
+                targetId: inDelta
             ]
         }
     }
 
-    public static func deltasForDelete(_ tx: Transaction) -> [Int64: Int64] {
-        deltasForInsert(tx).mapValues { -$0 }
+    public static func deltasForDelete(
+        _ tx: Transaction,
+        accountsById: [Int64: Account] = [:],
+        rates: [String: CurrencyRate] = [:]
+    ) -> [Int64: Int64] {
+        deltasForInsert(tx, accountsById: accountsById, rates: rates).mapValues { -$0 }
     }
 
-    public static func deltasForUpdate(oldTx: Transaction, newTx: Transaction) -> [Int64: Int64] {
+    public static func deltasForUpdate(
+        oldTx: Transaction,
+        newTx: Transaction,
+        accountsById: [Int64: Account] = [:],
+        rates: [String: CurrencyRate] = [:]
+    ) -> [Int64: Int64] {
         var merged: [Int64: Int64] = [:]
-        for (accountId, delta) in deltasForDelete(oldTx) {
+        for (accountId, delta) in deltasForDelete(oldTx, accountsById: accountsById, rates: rates) {
             merged[accountId, default: 0] += delta
         }
-        for (accountId, delta) in deltasForInsert(newTx) {
+        for (accountId, delta) in deltasForInsert(newTx, accountsById: accountsById, rates: rates) {
             merged[accountId, default: 0] += delta
         }
         return merged.filter { $0.value != 0 }

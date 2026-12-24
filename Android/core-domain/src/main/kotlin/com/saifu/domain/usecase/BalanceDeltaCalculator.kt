@@ -17,9 +17,10 @@ object BalanceDeltaCalculator {
                 if (tx.categoryId == null || tx.categoryId <= 0L) "请选择分类" else null
             }
             TransactionType.TRANSFER -> {
+                val isSharedSettlement = tx.paidByMemberId != null && tx.splits.isNotEmpty()
                 if (tx.toAccountId == null || tx.toAccountId <= 0L) {
                     "请选择转入账户"
-                } else if (tx.toAccountId == tx.accountId) {
+                } else if (tx.toAccountId == tx.accountId && !isSharedSettlement) {
                     "转出账户和转入账户不能相同"
                 } else {
                     null
@@ -57,32 +58,71 @@ object BalanceDeltaCalculator {
         return null
     }
 
-    fun deltasForInsert(tx: Transaction): Map<Long, Long> {
+    private fun convertForAccount(
+        amountCents: Long,
+        txCurrency: String,
+        accountId: Long,
+        accountsById: Map<Long, Account>,
+        rates: Map<String, CurrencyRate>
+    ): Long {
+        val accountCurrency = accountsById[accountId]?.currencyCode ?: return amountCents
+        if (accountCurrency.equals(txCurrency, ignoreCase = true)) return amountCents
+        return CurrencyConverter.convertCents(
+            amountCents = amountCents,
+            fromCurrency = txCurrency,
+            toCurrency = accountCurrency,
+            rates = rates
+        )
+    }
+
+    fun deltasForInsert(
+        tx: Transaction,
+        accountsById: Map<Long, Account> = emptyMap(),
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): Map<Long, Long> {
         return when (tx.type) {
-            TransactionType.EXPENSE -> mapOf(tx.accountId to -tx.amountCents)
-            TransactionType.INCOME -> mapOf(tx.accountId to tx.amountCents)
-            TransactionType.REFUND -> mapOf(tx.accountId to tx.amountCents)
+            TransactionType.EXPENSE -> {
+                val delta = convertForAccount(tx.amountCents, tx.currencyCode, tx.accountId, accountsById, rates)
+                mapOf(tx.accountId to -delta)
+            }
+            TransactionType.INCOME, TransactionType.REFUND -> {
+                val delta = convertForAccount(tx.amountCents, tx.currencyCode, tx.accountId, accountsById, rates)
+                mapOf(tx.accountId to delta)
+            }
             TransactionType.TRANSFER -> {
-                val targetId = requireNotNull(tx.toAccountId) { "Transfer requires toAccountId" }
+                val targetId = tx.toAccountId ?: return emptyMap()
                 if (targetId == tx.accountId) emptyMap()
-                else mapOf(
-                    tx.accountId to -tx.amountCents,
-                    targetId to tx.amountCents
-                )
+                else {
+                    val outDelta = convertForAccount(tx.amountCents, tx.currencyCode, tx.accountId, accountsById, rates)
+                    val inDelta = convertForAccount(tx.amountCents, tx.currencyCode, targetId, accountsById, rates)
+                    mapOf(
+                        tx.accountId to -outDelta,
+                        targetId to inDelta
+                    )
+                }
             }
         }
     }
 
-    fun deltasForDelete(tx: Transaction): Map<Long, Long> {
-        return deltasForInsert(tx).mapValues { (_, delta) -> -delta }
+    fun deltasForDelete(
+        tx: Transaction,
+        accountsById: Map<Long, Account> = emptyMap(),
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): Map<Long, Long> {
+        return deltasForInsert(tx, accountsById, rates).mapValues { (_, delta) -> -delta }
     }
 
-    fun deltasForUpdate(oldTx: Transaction, newTx: Transaction): Map<Long, Long> {
+    fun deltasForUpdate(
+        oldTx: Transaction,
+        newTx: Transaction,
+        accountsById: Map<Long, Account> = emptyMap(),
+        rates: Map<String, CurrencyRate> = emptyMap()
+    ): Map<Long, Long> {
         val merged = mutableMapOf<Long, Long>()
-        for ((accountId, delta) in deltasForDelete(oldTx)) {
+        for ((accountId, delta) in deltasForDelete(oldTx, accountsById, rates)) {
             merged[accountId] = (merged[accountId] ?: 0L) + delta
         }
-        for ((accountId, delta) in deltasForInsert(newTx)) {
+        for ((accountId, delta) in deltasForInsert(newTx, accountsById, rates)) {
             merged[accountId] = (merged[accountId] ?: 0L) + delta
         }
         return merged.filterValues { it != 0L }

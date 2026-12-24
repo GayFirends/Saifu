@@ -8,15 +8,23 @@ import com.saifu.domain.model.MemberBalance
 import com.saifu.domain.model.SettlementTransfer
 import com.saifu.domain.model.SnapshotMergeResult
 import com.saifu.domain.model.SyncEntityType
+import com.saifu.domain.model.SyncTombstone
 import com.saifu.domain.model.Transaction
 import com.saifu.domain.model.TransactionSplit
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.util.CurrencyConverter
 import kotlin.math.abs
 import kotlin.math.min
-import kotlin.math.roundToLong
 
 object SharedLedgerCalculator {
+
+    private val SHARED_TOMBSTONE_TYPES = setOf(
+        SyncEntityType.TRANSACTION,
+        SyncEntityType.LEDGER_MEMBER,
+        SyncEntityType.BUDGET,
+        SyncEntityType.SAVINGS_GOAL,
+        SyncEntityType.SAVINGS_CONTRIBUTION
+    )
 
     fun buildEqualSplits(totalCents: Long, memberIds: List<Long>): List<TransactionSplit> {
         val uniqueIds = memberIds.distinct().sorted()
@@ -40,11 +48,11 @@ object SharedLedgerCalculator {
     ): List<TransactionSplit> {
         if (totalCents <= 0L || ratiosByMember.isEmpty()) return emptyList()
         val positiveEntries = ratiosByMember.entries
-            .filter { it.value > 0.0 }
+            .filter { it.value.isFinite() && it.value > 0.0 }
             .sortedBy { it.key }
         if (positiveEntries.isEmpty()) return emptyList()
         val ratioSum = positiveEntries.sumOf { it.value }
-        if (ratioSum <= 0.0) return emptyList()
+        if (!ratioSum.isFinite() || ratioSum <= 0.0) return emptyList()
 
         val raw = positiveEntries.map { (memberId, r) ->
             val normalized = r / ratioSum
@@ -76,6 +84,9 @@ object SharedLedgerCalculator {
     fun validateSplits(totalCents: Long, splits: List<TransactionSplit>): String? {
         if (splits.isEmpty()) return null
         if (splits.any { it.amountCents < 0L }) return "成员分摊金额不能为负数"
+        if (splits.map { it.memberId }.distinct().size != splits.size) {
+            return "分摊列表中存在重复成员"
+        }
         val sum = splits.sumOf { it.amountCents }
         if (sum != totalCents) {
             return "分摊总额与账单金额不一致（差额 ${abs(totalCents - sum) / 100.0}）"
@@ -216,7 +227,8 @@ object SharedLedgerCalculator {
 
     /**
      * Extracts a self-contained single-ledger BackupSnapshot suitable for isolated shared-room WebDAV sync.
-     * Only includes the target shared ledger, its members, transactions, budgets, categories/tags referenced, and currency rates.
+     * Only includes the target shared ledger, its members, transactions, budgets, categories/tags,
+     * currency rates, and strictly tombstones scoped to this ledger (never leaking private ledger tombstones).
      */
     fun extractSharedLedgerSnapshot(
         fullSnapshot: BackupSnapshot,
@@ -232,13 +244,15 @@ object SharedLedgerCalculator {
         val ledgerContributions = fullSnapshot.savingsContributions.filter { it.goalId in goalIds }
         val referencedAccountIds = ledgerTxs.flatMap { listOfNotNull(it.accountId, it.toAccountId) }.toSet()
         val relevantAccounts = fullSnapshot.accounts.filter { it.id in referencedAccountIds }
-        val relevantTombstones = fullSnapshot.tombstones.filter {
-            it.entityType == SyncEntityType.TRANSACTION ||
-                it.entityType == SyncEntityType.LEDGER_MEMBER ||
-                it.entityType == SyncEntityType.BUDGET ||
-                it.entityType == SyncEntityType.SAVINGS_GOAL ||
-                it.entityType == SyncEntityType.SAVINGS_CONTRIBUTION
-        }
+        val budgetPrefix = "$ledgerId|"
+        val relevantTombstones = fullSnapshot.tombstones
+            .filter { t ->
+                t.entityType in SHARED_TOMBSTONE_TYPES && (
+                    t.ledgerId == ledgerId ||
+                        (t.entityType == SyncEntityType.BUDGET && t.entityKey.startsWith(budgetPrefix))
+                    )
+            }
+            .map { it.copy(ledgerId = ledgerId) }
 
         return BackupSnapshot(
             schemaVersion = BackupSnapshot.CURRENT_SCHEMA_VERSION,
@@ -264,7 +278,8 @@ object SharedLedgerCalculator {
 
     /**
      * Merges a remote shared-room snapshot back into the local full snapshot without touching
-     * any private ledgers or unrelated personal accounts/transactions.
+     * any private ledgers or unrelated personal accounts/transactions, while preventing PK collisions,
+     * preserving FK integrity, reconciling account balances, and isolating room tombstones.
      */
     fun mergeSharedLedgerSnapshot(
         localFull: BackupSnapshot,
@@ -273,12 +288,24 @@ object SharedLedgerCalculator {
         nowEpochMs: Long = System.currentTimeMillis()
     ): SnapshotMergeResult {
         val localRoom = extractSharedLedgerSnapshot(localFull, ledgerId, nowEpochMs)
+        val normalizedRemoteTombstones = remoteRoom.tombstones
+            .filter { it.entityType in SHARED_TOMBSTONE_TYPES }
+            .map { t ->
+                val key = if (t.entityType == SyncEntityType.BUDGET) {
+                    val rest = t.entityKey.substringAfter('|', missingDelimiterValue = "")
+                    if (rest.isNotEmpty()) "$ledgerId|$rest" else t.entityKey
+                } else {
+                    t.entityKey
+                }
+                t.copy(entityKey = key, ledgerId = ledgerId)
+            }
         val normalizedRemote = remoteRoom.copy(
             ledgers = remoteRoom.ledgers.map { it.copy(id = ledgerId, isShared = true) },
             transactions = remoteRoom.transactions.map { it.copy(ledgerId = ledgerId) },
             ledgerMembers = remoteRoom.ledgerMembers.map { it.copy(ledgerId = ledgerId) },
             budgets = remoteRoom.budgets.map { it.copy(ledgerId = ledgerId) },
-            savingsGoals = remoteRoom.savingsGoals.map { it.copy(ledgerId = ledgerId) }
+            savingsGoals = remoteRoom.savingsGoals.map { it.copy(ledgerId = ledgerId) },
+            tombstones = normalizedRemoteTombstones
         )
         val roomMerge = SnapshotMerger.merge(localRoom, normalizedRemote, nowEpochMs)
         val mergedRoom = roomMerge.mergedSnapshot
@@ -287,6 +314,7 @@ object SharedLedgerCalculator {
         val otherLedgers = localFull.ledgers.filter { it.id != ledgerId }
         val updatedLedger = mergedRoom.ledgers.firstOrNull { it.id == ledgerId }
             ?: localFull.ledgers.firstOrNull { it.id == ledgerId }
+        val localRoomTransactions = localFull.transactions.filter { it.ledgerId == ledgerId }
         val otherTransactions = localFull.transactions.filter { it.ledgerId != ledgerId }
         val otherMembers = localFull.ledgerMembers.filter { it.ledgerId != ledgerId }
         val otherBudgets = localFull.budgets.filter { it.ledgerId != ledgerId }
@@ -294,37 +322,186 @@ object SharedLedgerCalculator {
         val localGoalIds = localFull.savingsGoals.filter { it.ledgerId == ledgerId }.map { it.id }.toSet()
         val otherContributions = localFull.savingsContributions.filter { it.goalId !in localGoalIds }
 
-        // Ensure remote transactions referencing an account missing locally fall back to first local active account
+        // 1. Remap colliding ledgerMembers against otherMembers
+        val otherMemberIds = otherMembers.map { it.id }.toSet()
+        var nextMemberId = ((otherMemberIds + mergedRoom.ledgerMembers.map { it.id }).maxOrNull() ?: 0L) + 1L
+        val memberIdRemap = mutableMapOf<Long, Long>()
+        val nonCollidingRoomMembers = mergedRoom.ledgerMembers.map { m ->
+            if (m.id in otherMemberIds) {
+                val assigned = nextMemberId++
+                memberIdRemap[m.id] = assigned
+                m.copy(id = assigned)
+            } else {
+                m
+            }
+        }
+
+        // 2. Remap colliding savingsGoals & savingsContributions against other ledgers
+        val otherGoalIds = otherGoals.map { it.id }.toSet()
+        var nextGoalId = ((otherGoalIds + mergedRoom.savingsGoals.map { it.id }).maxOrNull() ?: 0L) + 1L
+        val goalIdRemap = mutableMapOf<Long, Long>()
+        val nonCollidingRoomGoals = mergedRoom.savingsGoals.map { g ->
+            if (g.id in otherGoalIds) {
+                val assigned = nextGoalId++
+                goalIdRemap[g.id] = assigned
+                g.copy(id = assigned)
+            } else {
+                g
+            }
+        }
+
+        val otherContribIds = otherContributions.map { it.id }.toSet()
+        var nextContribId = ((otherContribIds + mergedRoom.savingsContributions.map { it.id }).maxOrNull() ?: 0L) + 1L
+        val contribIdRemap = mutableMapOf<Long, Long>()
+        val nonCollidingRoomContributions = mergedRoom.savingsContributions.map { c ->
+            val remappedGoalId = goalIdRemap[c.goalId] ?: c.goalId
+            if (c.id in otherContribIds) {
+                val assigned = nextContribId++
+                contribIdRemap[c.id] = assigned
+                c.copy(id = assigned, goalId = remappedGoalId)
+            } else {
+                c.copy(goalId = remappedGoalId)
+            }
+        }
+
+        // 3. Remap colliding budgets against otherBudgets
+        val otherBudgetIds = otherBudgets.map { it.id }.toSet()
+        var nextBudgetId = ((otherBudgetIds + mergedRoom.budgets.map { it.id }).maxOrNull() ?: 0L) + 1L
+        val nonCollidingRoomBudgets = mergedRoom.budgets.map { b ->
+            if (b.id in otherBudgetIds) b.copy(id = nextBudgetId++) else b
+        }
+
+        // 4. Sanitize account references without corrupting transfers into invalid self-transfers,
+        // and cascade memberIdRemap into paidByMemberId & splits
         val localAccountIds = localFull.accounts.map { it.id }.toSet()
         val fallbackAccountId = localFull.accounts.firstOrNull { !it.isArchived }?.id
             ?: localFull.accounts.firstOrNull()?.id
             ?: 1L
+        val fallbackSecondAccountId = localFull.accounts.firstOrNull { !it.isArchived && it.id != fallbackAccountId }?.id
+            ?: localFull.accounts.firstOrNull { it.id != fallbackAccountId }?.id
+
         val sanitizedRoomTxs = mergedRoom.transactions.map { tx ->
             val validAcc = if (tx.accountId in localAccountIds) tx.accountId else fallbackAccountId
-            val validTo = tx.toAccountId?.let { if (it in localAccountIds) it else fallbackAccountId }
-            tx.copy(accountId = validAcc, toAccountId = validTo)
+            val isSettlement = tx.type == TransactionType.TRANSFER &&
+                tx.paidByMemberId != null &&
+                tx.splits.isNotEmpty()
+            val validTo = tx.toAccountId?.let { origTo ->
+                if (isSettlement) {
+                    if (origTo == tx.accountId || origTo !in localAccountIds) validAcc else origTo
+                } else {
+                    val candidate = if (origTo in localAccountIds) origTo else (fallbackSecondAccountId ?: validAcc)
+                    if (candidate == validAcc && origTo != tx.accountId && fallbackSecondAccountId != null) {
+                        fallbackSecondAccountId
+                    } else {
+                        candidate
+                    }
+                }
+            }
+            val remappedPayer = tx.paidByMemberId?.let { memberIdRemap[it] ?: it }
+            val remappedSplits = if (tx.splits.isEmpty() || memberIdRemap.isEmpty()) {
+                tx.splits
+            } else {
+                tx.splits.map { s -> s.copy(memberId = memberIdRemap[s.memberId] ?: s.memberId) }
+            }
+            tx.copy(
+                accountId = validAcc,
+                toAccountId = validTo,
+                paidByMemberId = remappedPayer,
+                splits = remappedSplits
+            )
         }
 
-        // Avoid ID collisions with other local ledgers' transactions
+        // 5. Remap colliding transaction IDs against otherTransactions AND cascade relatedTransactionId
         val otherTxIds = otherTransactions.map { it.id }.toSet()
         var nextId = ((otherTxIds + sanitizedRoomTxs.map { it.id }).maxOrNull() ?: 0L) + 1L
-        val nonCollidingRoomTxs = sanitizedRoomTxs.map { tx ->
-            if (tx.id in otherTxIds) tx.copy(id = nextId++) else tx
+        val txIdRemap = mutableMapOf<Long, Long>()
+        val idAssignedRoomTxs = sanitizedRoomTxs.map { tx ->
+            if (tx.id in otherTxIds) {
+                val assigned = nextId++
+                txIdRemap[tx.id] = assigned
+                tx.copy(id = assigned)
+            } else {
+                tx
+            }
+        }
+        val nonCollidingRoomTxs = if (txIdRemap.isEmpty()) {
+            idAssignedRoomTxs
+        } else {
+            idAssignedRoomTxs.map { tx ->
+                val rel = tx.relatedTransactionId
+                if (rel != null && rel in txIdRemap) tx.copy(relatedTransactionId = txIdRemap[rel]) else tx
+            }
+        }
+
+        // 6. Preserve any custom remote categories / tags missing locally
+        val localCategoryIds = localFull.categories.map { it.id }.toSet()
+        val missingRemoteCategories = mergedRoom.categories.filter { it.id !in localCategoryIds }
+        val localTagIds = localFull.tags.map { it.id }.toSet()
+        val missingRemoteTags = mergedRoom.tags.filter { it.id !in localTagIds }
+
+        // 7. Reconcile local account balances with the net delta of shared-room transactions
+        val ratesByCode = (localFull.currencyRates + mergedRoom.currencyRates)
+            .associateBy { it.currencyCode.uppercase() }
+        val localAccountsById = localFull.accounts.associateBy { it.id }
+        val oldRoomDeltas = SnapshotMerger.computeAccountDeltas(localRoomTransactions, localAccountsById, ratesByCode)
+        val newRoomDeltas = SnapshotMerger.computeAccountDeltas(nonCollidingRoomTxs, localAccountsById, ratesByCode)
+        val reconciledAccounts = localFull.accounts.map { acc ->
+            val oldDelta = oldRoomDeltas[acc.id] ?: 0L
+            val newDelta = newRoomDeltas[acc.id] ?: 0L
+            if (oldDelta == newDelta) acc else acc.copy(balanceCents = acc.balanceCents - oldDelta + newDelta)
+        }
+
+        // 8. Safely combine tombstones without polluting or colliding with other ledgers' live entities
+        val otherBudgetKeys = otherBudgets.map { SnapshotMerger.budgetSemanticKey(it.ledgerId, it.yearMonth, it.categoryId) }.toSet()
+        val safeRoomTombstones = mergedRoom.tombstones
+            .filter { it.entityType in SHARED_TOMBSTONE_TYPES }
+            .mapNotNull { t ->
+                val remappedKey = when (t.entityType) {
+                    SyncEntityType.TRANSACTION -> t.entityKey.toLongOrNull()?.let { (txIdRemap[it] ?: it).toString() } ?: t.entityKey
+                    SyncEntityType.LEDGER_MEMBER -> t.entityKey.toLongOrNull()?.let { (memberIdRemap[it] ?: it).toString() } ?: t.entityKey
+                    SyncEntityType.SAVINGS_GOAL -> t.entityKey.toLongOrNull()?.let { (goalIdRemap[it] ?: it).toString() } ?: t.entityKey
+                    SyncEntityType.SAVINGS_CONTRIBUTION -> t.entityKey.toLongOrNull()?.let { (contribIdRemap[it] ?: it).toString() } ?: t.entityKey
+                    else -> t.entityKey
+                }
+                val collidesWithOtherLedgerLiveEntity = when (t.entityType) {
+                    SyncEntityType.TRANSACTION -> remappedKey.toLongOrNull()?.let { it in otherTxIds } == true
+                    SyncEntityType.LEDGER_MEMBER -> remappedKey.toLongOrNull()?.let { it in otherMemberIds } == true
+                    SyncEntityType.SAVINGS_GOAL -> remappedKey.toLongOrNull()?.let { it in otherGoalIds } == true
+                    SyncEntityType.SAVINGS_CONTRIBUTION -> remappedKey.toLongOrNull()?.let { it in otherContribIds } == true
+                    SyncEntityType.BUDGET -> remappedKey in otherBudgetKeys
+                    else -> false
+                }
+                if (collidesWithOtherLedgerLiveEntity) null
+                else t.copy(entityKey = remappedKey, ledgerId = ledgerId)
+            }
+
+        val combinedTombstoneMap = linkedMapOf<Pair<SyncEntityType, String>, SyncTombstone>()
+        for (t in localFull.tombstones) {
+            combinedTombstoneMap[t.entityType to t.entityKey] = t
+        }
+        for (t in safeRoomTombstones) {
+            val k = t.entityType to t.entityKey
+            val prev = combinedTombstoneMap[k]
+            // Never overwrite another ledger's tombstone
+            if (prev != null && prev.ledgerId != null && prev.ledgerId != ledgerId) continue
+            if (prev == null || t.deletedAtEpochMs > prev.deletedAtEpochMs) {
+                combinedTombstoneMap[k] = t
+            }
         }
 
         val combinedSnapshot = localFull.copy(
             schemaVersion = BackupSnapshot.CURRENT_SCHEMA_VERSION,
             exportedAtEpochMs = nowEpochMs,
+            accounts = reconciledAccounts,
+            categories = (localFull.categories + missingRemoteCategories).sortedBy { it.id },
+            tags = (localFull.tags + missingRemoteTags).sortedBy { it.id },
             ledgers = (otherLedgers + listOfNotNull(updatedLedger)).sortedBy { it.id },
             transactions = (otherTransactions + nonCollidingRoomTxs).sortedBy { it.id },
-            ledgerMembers = (otherMembers + mergedRoom.ledgerMembers).sortedBy { it.id },
-            budgets = (otherBudgets + mergedRoom.budgets).sortedBy { it.id },
-            savingsGoals = (otherGoals + mergedRoom.savingsGoals).sortedBy { it.id },
-            savingsContributions = (otherContributions + mergedRoom.savingsContributions).sortedBy { it.id },
-            tombstones = (localFull.tombstones + mergedRoom.tombstones)
-                .groupBy { it.entityType to it.entityKey }
-                .values
-                .map { group -> group.maxBy { it.deletedAtEpochMs } }
+            ledgerMembers = (otherMembers + nonCollidingRoomMembers).sortedBy { it.id },
+            budgets = (otherBudgets + nonCollidingRoomBudgets).sortedBy { it.id },
+            savingsGoals = (otherGoals + nonCollidingRoomGoals).sortedBy { it.id },
+            savingsContributions = (otherContributions + nonCollidingRoomContributions).sortedBy { it.id },
+            tombstones = combinedTombstoneMap.values
                 .sortedWith(compareBy({ it.entityType.name }, { it.entityKey }))
         )
 
@@ -346,9 +523,13 @@ object SharedLedgerCalculator {
         if (convertedTotal == originalTotal && splits.sumOf { it.amountCents } == originalTotal) {
             return splits
         }
-        // Scale splits proportionally into the converted base currency total
+        // Scale splits proportionally into the converted base currency total (aggregating any duplicate memberIds)
         val totalSplit = splits.sumOf { it.amountCents }.coerceAtLeast(1L)
-        val ratios = splits.associate { it.memberId to (it.amountCents.toDouble() / totalSplit.toDouble()) }
+        val aggregated = linkedMapOf<Long, Long>()
+        for (s in splits) {
+            aggregated[s.memberId] = (aggregated[s.memberId] ?: 0L) + s.amountCents
+        }
+        val ratios = aggregated.mapValues { (_, amt) -> amt.toDouble() / totalSplit.toDouble() }
         return buildPercentageSplits(convertedTotal, ratios)
     }
 }

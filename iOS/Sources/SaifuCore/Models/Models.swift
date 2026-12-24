@@ -205,6 +205,15 @@ public struct CurrencyRate: Codable, Identifiable, Equatable, Hashable, Sendable
         self.rateToCny = rateToCny
         self.updatedAtEpochMs = updatedAtEpochMs
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        currencyCode = try c.decode(String.self, forKey: .currencyCode)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        symbol = try c.decode(String.self, forKey: .symbol)
+        rateToCny = try c.decode(Double.self, forKey: .rateToCny)
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
+    }
 }
 
 public struct Account: Codable, Identifiable, Equatable, Hashable, Sendable {
@@ -600,6 +609,31 @@ public struct RecurringRule: Codable, Identifiable, Equatable, Hashable, Sendabl
         self.createdAtEpochMs = createdAtEpochMs
         self.updatedAtEpochMs = updatedAtEpochMs
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        ledgerId = try c.decodeIfPresent(Int64.self, forKey: .ledgerId) ?? Transaction.defaultLedgerId
+        name = try c.decode(String.self, forKey: .name)
+        type = try c.decode(TransactionType.self, forKey: .type)
+        amountCents = try c.decode(Int64.self, forKey: .amountCents)
+        categoryId = try c.decodeIfPresent(Int64.self, forKey: .categoryId)
+        accountId = try c.decode(Int64.self, forKey: .accountId)
+        toAccountId = try c.decodeIfPresent(Int64.self, forKey: .toAccountId)
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        tagIds = try c.decodeIfPresent([Int64].self, forKey: .tagIds) ?? []
+        frequency = try c.decodeIfPresent(RecurrenceFrequency.self, forKey: .frequency) ?? .monthly
+        interval = try c.decodeIfPresent(Int.self, forKey: .interval) ?? 1
+        dayOfMonth = try c.decodeIfPresent(Int.self, forKey: .dayOfMonth)
+        dayOfWeek = try c.decodeIfPresent(Int.self, forKey: .dayOfWeek)
+        startDateIso = try c.decode(String.self, forKey: .startDateIso)
+        endDateIso = try c.decodeIfPresent(String.self, forKey: .endDateIso)
+        nextRunDateIso = try c.decode(String.self, forKey: .nextRunDateIso)
+        lastRunDateIso = try c.decodeIfPresent(String.self, forKey: .lastRunDateIso)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        createdAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtEpochMs) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
+    }
 }
 
 public struct InstallmentPlan: Codable, Identifiable, Equatable, Hashable, Sendable {
@@ -654,6 +688,26 @@ public struct InstallmentPlan: Codable, Identifiable, Equatable, Hashable, Senda
         self.note = note
         self.createdAtEpochMs = createdAtEpochMs
         self.updatedAtEpochMs = updatedAtEpochMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int64.self, forKey: .id) ?? 0
+        ledgerId = try c.decodeIfPresent(Int64.self, forKey: .ledgerId) ?? Transaction.defaultLedgerId
+        name = try c.decode(String.self, forKey: .name)
+        accountId = try c.decode(Int64.self, forKey: .accountId)
+        categoryId = try c.decode(Int64.self, forKey: .categoryId)
+        totalPrincipalCents = try c.decode(Int64.self, forKey: .totalPrincipalCents)
+        totalPeriods = try c.decode(Int.self, forKey: .totalPeriods)
+        completedPeriods = try c.decodeIfPresent(Int.self, forKey: .completedPeriods) ?? 0
+        feePerPeriodCents = try c.decodeIfPresent(Int64.self, forKey: .feePerPeriodCents) ?? 0
+        startDateIso = try c.decode(String.self, forKey: .startDateIso)
+        nextDueDateIso = try c.decode(String.self, forKey: .nextDueDateIso)
+        autoPost = try c.decodeIfPresent(Bool.self, forKey: .autoPost) ?? true
+        status = try c.decodeIfPresent(InstallmentStatus.self, forKey: .status) ?? .active
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        createdAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtEpochMs) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
     }
 }
 
@@ -1421,15 +1475,26 @@ public struct SyncTombstone: Codable, Equatable, Hashable, Sendable {
     public var entityType: SyncEntityType
     public var entityKey: String
     public var deletedAtEpochMs: Int64
+    public var ledgerId: Int64?
 
     public init(
         entityType: SyncEntityType,
         entityKey: String,
-        deletedAtEpochMs: Int64
+        deletedAtEpochMs: Int64,
+        ledgerId: Int64? = nil
     ) {
         self.entityType = entityType
         self.entityKey = entityKey
         self.deletedAtEpochMs = deletedAtEpochMs
+        self.ledgerId = ledgerId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        entityType = try c.decode(SyncEntityType.self, forKey: .entityType)
+        entityKey = try c.decode(String.self, forKey: .entityKey)
+        deletedAtEpochMs = try c.decode(Int64.self, forKey: .deletedAtEpochMs)
+        ledgerId = try c.decodeIfPresent(Int64.self, forKey: .ledgerId)
     }
 }
 
@@ -1449,6 +1514,14 @@ public struct AttachmentManifestItem: Codable, Equatable, Hashable, Sendable {
         self.fileName = fileName
         self.sizeBytes = sizeBytes
         self.updatedAtEpochMs = updatedAtEpochMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sha256 = try c.decode(String.self, forKey: .sha256)
+        fileName = try c.decode(String.self, forKey: .fileName)
+        sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0
+        updatedAtEpochMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtEpochMs) ?? 0
     }
 }
 

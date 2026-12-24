@@ -664,7 +664,7 @@ object LedgerAnalytics {
             // Roll back all transactions occurring at or after cutoffExclusiveMs
             while (txCursor < sortedTxs.size && sortedTxs[txCursor].occurredAtEpochMs >= cutoffExclusiveMs) {
                 val tx = sortedTxs[txCursor]
-                for ((accId, reverseDelta) in BalanceDeltaCalculator.deltasForDelete(tx)) {
+                for ((accId, reverseDelta) in BalanceDeltaCalculator.deltasForDelete(tx, accountMeta, rates)) {
                     if (runningBalances.containsKey(accId)) {
                         runningBalances[accId] = (runningBalances[accId] ?: 0L) + reverseDelta
                     }
@@ -816,7 +816,9 @@ object LedgerAnalytics {
     fun calculateBudgetProgresses(
         budgets: List<Budget>,
         transactionsInMonth: List<Transaction>,
-        categories: List<Category>
+        categories: List<Category>,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
     ): List<BudgetProgress> {
         val resolved = budgets
             .filter { it.limitCents > 0L }
@@ -829,37 +831,50 @@ object LedgerAnalytics {
                     previousActiveLimitCents = null
                 )
             }
-        return calculateResolvedBudgetProgresses(resolved, transactionsInMonth, categories)
+        return calculateResolvedBudgetProgresses(
+            resolvedBudgets = resolved,
+            transactionsInPeriod = transactionsInMonth,
+            categories = categories,
+            baseCurrencyCode = baseCurrencyCode,
+            rates = rates
+        )
     }
 
     fun calculateResolvedBudgetProgresses(
         resolvedBudgets: List<ResolvedBudget>,
         transactionsInPeriod: List<Transaction>,
-        categories: List<Category>
+        categories: List<Category>,
+        baseCurrencyCode: String = CurrencyConverter.DEFAULT_CURRENCY,
+        rates: Map<String, CurrencyRate> = emptyMap()
     ): List<BudgetProgress> {
         val categoryMap = categories.associateBy { it.id }
         val expenses = transactionsInPeriod.filter { it.type == TransactionType.EXPENSE }
         val refunds = transactionsInPeriod.filter { it.type == TransactionType.REFUND }
 
-        val totalSpent = (expenses.sumOf { it.amountCents } - refunds.sumOf { it.amountCents })
+        fun txCents(tx: Transaction): Long =
+            CurrencyConverter.convertCents(tx.amountCents, tx.currencyCode, baseCurrencyCode, rates)
+
+        val totalSpent = (expenses.sumOf(::txCents) - refunds.sumOf(::txCents))
             .coerceAtLeast(0L)
 
         // Accumulate exact category net spending AND roll up child categories into parent categories
         val rawSpentByCat = mutableMapOf<Long, Long>()
         for (tx in expenses) {
             val cid = tx.categoryId ?: continue
-            rawSpentByCat[cid] = (rawSpentByCat[cid] ?: 0L) + tx.amountCents
+            val cents = txCents(tx)
+            rawSpentByCat[cid] = (rawSpentByCat[cid] ?: 0L) + cents
             val parentId = categoryMap[cid]?.parentId
             if (parentId != null) {
-                rawSpentByCat[parentId] = (rawSpentByCat[parentId] ?: 0L) + tx.amountCents
+                rawSpentByCat[parentId] = (rawSpentByCat[parentId] ?: 0L) + cents
             }
         }
         for (ref in refunds) {
             val cid = ref.categoryId ?: continue
-            rawSpentByCat[cid] = (rawSpentByCat[cid] ?: 0L) - ref.amountCents
+            val cents = txCents(ref)
+            rawSpentByCat[cid] = (rawSpentByCat[cid] ?: 0L) - cents
             val parentId = categoryMap[cid]?.parentId
             if (parentId != null) {
-                rawSpentByCat[parentId] = (rawSpentByCat[parentId] ?: 0L) - ref.amountCents
+                rawSpentByCat[parentId] = (rawSpentByCat[parentId] ?: 0L) - cents
             }
         }
 

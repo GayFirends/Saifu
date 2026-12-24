@@ -573,7 +573,8 @@ enum class SyncEntityType {
 data class SyncTombstone(
     val entityType: SyncEntityType,
     val entityKey: String,
-    val deletedAtEpochMs: Long
+    val deletedAtEpochMs: Long,
+    val ledgerId: Long? = null
 )
 
 @Serializable
@@ -786,10 +787,10 @@ data class BackupSnapshot(
     val appName: String = "Saifu",
     val exportedAtEpochMs: Long,
     val budgetStartDay: Int = 1,
-    val accounts: List<Account>,
-    val categories: List<Category>,
-    val budgets: List<Budget>,
-    val transactions: List<Transaction>,
+    val accounts: List<Account> = emptyList(),
+    val categories: List<Category> = emptyList(),
+    val budgets: List<Budget> = emptyList(),
+    val transactions: List<Transaction> = emptyList(),
     // Phase 2 collections (defaulted so v1 JSON restores cleanly)
     val tags: List<Tag> = emptyList(),
     val recurringRules: List<RecurringRule> = emptyList(),

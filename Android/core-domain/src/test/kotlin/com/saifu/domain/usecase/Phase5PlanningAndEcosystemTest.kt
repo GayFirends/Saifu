@@ -380,4 +380,233 @@ class Phase5PlanningAndEcosystemTest {
         assertEquals(1, decoded.savingsGoals.size)
         assertEquals(2, decoded.ledgerMembers.size)
     }
+
+    @Test
+    fun `P0 multi-currency balance deltas and zero-delta shared settlement work accurately`() {
+        val rates = mapOf(
+            "CNY" to CurrencyRate("CNY", "人民币", "¥", 1.0),
+            "USD" to CurrencyRate("USD", "美元", "$", 7.20)
+        )
+        val cnyAcc = Account(id = 1L, name = "人民币卡", type = AccountType.DEBIT_CARD, balanceCents = 100_000L, currencyCode = "CNY")
+        val usdAcc = Account(id = 2L, name = "美元卡", type = AccountType.DEBIT_CARD, balanceCents = 10_000L, currencyCode = "USD")
+        val accMap = mapOf(1L to cnyAcc, 2L to usdAcc)
+
+        // $10.00 USD expense on CNY account -> -¥72.00
+        val fxExpense = Transaction(
+            id = 1L,
+            type = TransactionType.EXPENSE,
+            amountCents = 1_000L,
+            currencyCode = "USD",
+            categoryId = 1L,
+            accountId = 1L,
+            occurredAtEpochMs = 1000L
+        )
+        assertEquals(mapOf(1L to -7_200L), BalanceDeltaCalculator.deltasForInsert(fxExpense, accMap, rates))
+
+        // $10.00 USD transfer from CNY account to USD account -> -¥72.00 on CNY, +$10.00 on USD
+        val fxTransfer = Transaction(
+            id = 2L,
+            type = TransactionType.TRANSFER,
+            amountCents = 1_000L,
+            currencyCode = "USD",
+            accountId = 1L,
+            toAccountId = 2L,
+            occurredAtEpochMs = 1000L
+        )
+        assertEquals(mapOf(1L to -7_200L, 2L to 1_000L), BalanceDeltaCalculator.deltasForInsert(fxTransfer, accMap, rates))
+
+        // Shared ledger AA settlement uses same accountId == toAccountId and produces zero personal account delta
+        val settlement = Transaction(
+            id = 3L,
+            ledgerId = 2L,
+            type = TransactionType.TRANSFER,
+            amountCents = 12_000L,
+            accountId = 1L,
+            toAccountId = 1L,
+            occurredAtEpochMs = 2000L,
+            note = "共享账本结算",
+            paidByMemberId = 2L,
+            splits = listOf(TransactionSplit(memberId = 1L, amountCents = 12_000L))
+        )
+        assertEquals(null, BalanceDeltaCalculator.validateTransaction(settlement))
+        assertEquals(emptyMap<Long, Long>(), BalanceDeltaCalculator.deltasForInsert(settlement, accMap, rates))
+    }
+
+    @Test
+    fun `P0 SnapshotCryptoCodec binary E2EE and strict envelope detection`() {
+        // Plaintext backup whose transaction note mentions SAIFU_E2EE_V1 must NOT be misclassified
+        val plainWithKeyword = """{"schemaVersion":5,"exportedAtEpochMs":1,"transactions":[{"note":"SAIFU_E2EE_V1 test"}]}"""
+        assertFalse(SnapshotCryptoCodec.isEncryptedEnvelope(plainWithKeyword))
+
+        val jpegPayload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4, 5)
+        val encryptedBytes = SnapshotCryptoCodec.encryptBytes(jpegPayload, "attach-pass").getOrThrow()
+        assertTrue(SnapshotCryptoCodec.isEncryptedBinary(encryptedBytes))
+        assertFalse(SnapshotCryptoCodec.isEncryptedBinary(jpegPayload))
+
+        val decryptedBytes = SnapshotCryptoCodec.decryptBytes(encryptedBytes, "attach-pass").getOrThrow()
+        assertTrue(jpegPayload.contentEquals(decryptedBytes))
+        assertTrue(SnapshotCryptoCodec.decryptBytes(encryptedBytes, "wrong-pass").isFailure)
+    }
+
+    @Test
+    fun `P0 SnapshotMerger handles offline collisions with FK cascade, manual goal reconciliation, and attachment GC`() {
+        val localAccount = Account(id = 10L, name = "本地新卡", type = AccountType.DEBIT_CARD, balanceCents = 10_000L, createdAtEpochMs = 1000L, updatedAtEpochMs = 1000L)
+        val remoteAccount = Account(id = 10L, name = "远端新卡", type = AccountType.DEBIT_CARD, balanceCents = 20_000L, createdAtEpochMs = 2000L, updatedAtEpochMs = 2000L)
+        val hashA = "a".repeat(64)
+
+        val local = BackupSnapshot(
+            exportedAtEpochMs = 5000L,
+            accounts = DefaultSeedData.defaultAccounts(500L) + localAccount,
+            categories = DefaultSeedData.defaultCategories(),
+            budgets = emptyList(),
+            transactions = listOf(
+                Transaction(
+                    id = 1L,
+                    type = TransactionType.EXPENSE,
+                    amountCents = 1_000L,
+                    categoryId = 1L,
+                    accountId = 10L,
+                    occurredAtEpochMs = 1000L,
+                    note = "本地支出",
+                    createdAtEpochMs = 1000L,
+                    updatedAtEpochMs = 1000L
+                )
+            ),
+            savingsGoals = listOf(
+                SavingsGoal(id = 1L, name = "旅行", targetAmountCents = 100_000L, savedAmountCents = 10_000L, createdAtEpochMs = 1000L, updatedAtEpochMs = 2000L)
+            ),
+            savingsContributions = listOf(
+                SavingsContribution(id = 1L, goalId = 1L, amountCents = 10_000L, occurredAtEpochMs = 1500L, createdAtEpochMs = 1500L, updatedAtEpochMs = 1500L)
+            ),
+            attachments = listOf(
+                com.saifu.domain.model.AttachmentManifestItem(sha256 = hashA, fileName = "$hashA.jpg", sizeBytes = 123L, updatedAtEpochMs = 1000L)
+            )
+        )
+        val remote = BackupSnapshot(
+            exportedAtEpochMs = 6000L,
+            accounts = DefaultSeedData.defaultAccounts(500L) + remoteAccount,
+            categories = DefaultSeedData.defaultCategories(),
+            budgets = emptyList(),
+            transactions = listOf(
+                Transaction(
+                    id = 1L,
+                    type = TransactionType.EXPENSE,
+                    amountCents = 5_000L,
+                    categoryId = 1L,
+                    accountId = 10L,
+                    occurredAtEpochMs = 2000L,
+                    note = "远端支出",
+                    createdAtEpochMs = 2000L,
+                    updatedAtEpochMs = 2000L
+                ),
+                Transaction(
+                    id = 2L,
+                    type = TransactionType.REFUND,
+                    amountCents = 1_000L,
+                    categoryId = 1L,
+                    accountId = 10L,
+                    occurredAtEpochMs = 2500L,
+                    note = "远端退款",
+                    relatedTransactionId = 1L,
+                    createdAtEpochMs = 2500L,
+                    updatedAtEpochMs = 2500L
+                )
+            ),
+            savingsGoals = listOf(
+                SavingsGoal(id = 1L, name = "旅行", targetAmountCents = 100_000L, savedAmountCents = 25_000L, createdAtEpochMs = 1000L, updatedAtEpochMs = 3000L)
+            ),
+            savingsContributions = listOf(
+                SavingsContribution(id = 2L, goalId = 1L, amountCents = 25_000L, occurredAtEpochMs = 3000L, createdAtEpochMs = 3000L, updatedAtEpochMs = 3000L)
+            )
+        )
+
+        val result = SnapshotMerger.merge(local, remote, nowEpochMs = 7000L)
+        val merged = result.mergedSnapshot
+
+        // Both colliding accounts preserved with distinct IDs and remote txs point to remapped account
+        assertEquals(DefaultSeedData.defaultAccounts(500L).size + 2, merged.accounts.size)
+        val remappedRemoteAcc = merged.accounts.first { it.name == "远端新卡" }
+        assertTrue(remappedRemoteAcc.id != 10L)
+
+        // Both colliding transactions preserved, and remote refund cascades relatedTransactionId to remapped remote expense!
+        val remoteExp = merged.transactions.first { it.note == "远端支出" }
+        val remoteRef = merged.transactions.first { it.note == "远端退款" }
+        assertTrue(remoteExp.id != 1L)
+        assertEquals(remappedRemoteAcc.id, remoteExp.accountId)
+        assertEquals(remoteExp.id, remoteRef.relatedTransactionId)
+
+        // Manual savings goal savedAmountCents reconciled from both contributions (10_000 + 25_000 = 35_000)
+        assertEquals(35_000L, merged.savingsGoals.first().savedAmountCents)
+
+        // Orphan attachment manifest item garbage collected when no transaction references it
+        assertTrue(merged.attachments.isEmpty())
+    }
+
+    @Test
+    fun `P0 SharedLedgerCalculator isolates private tombstones and remaps colliding shared room entities`() {
+        val sharedLedger = Ledger(id = 2L, name = "合租账本", baseCurrencyCode = "CNY", isShared = true, sharedRoomCode = "ROOM-99")
+        val privateTx = Transaction(id = 1L, ledgerId = 1L, type = TransactionType.EXPENSE, amountCents = 3_000L, categoryId = 1L, accountId = 1L, occurredAtEpochMs = 1000L, note = "私密记录", createdAtEpochMs = 1000L, updatedAtEpochMs = 1000L)
+        val localSharedTx = Transaction(id = 50L, ledgerId = 2L, type = TransactionType.EXPENSE, amountCents = 2_000L, categoryId = 1L, accountId = 1L, occurredAtEpochMs = 2000L, note = "本地共享", createdAtEpochMs = 2000L, updatedAtEpochMs = 2000L)
+
+        val localFull = BackupSnapshot(
+            exportedAtEpochMs = 5000L,
+            accounts = DefaultSeedData.defaultAccounts(500L),
+            categories = DefaultSeedData.defaultCategories(),
+            budgets = emptyList(),
+            transactions = listOf(privateTx, localSharedTx),
+            ledgers = DefaultSeedData.defaultLedgers(500L) + sharedLedger,
+            ledgerMembers = listOf(LedgerMember(id = 1L, ledgerId = 2L, name = "Alice", isOwner = true, createdAtEpochMs = 1000L, updatedAtEpochMs = 1000L)),
+            tombstones = listOf(
+                SyncTombstone(SyncEntityType.TRANSACTION, "99", deletedAtEpochMs = 4000L, ledgerId = 1L),
+                SyncTombstone(SyncEntityType.TRANSACTION, "88", deletedAtEpochMs = 4000L, ledgerId = 2L)
+            )
+        )
+
+        // Extract must NOT leak private ledger 1 tombstone
+        val extracted = SharedLedgerCalculator.extractSharedLedgerSnapshot(localFull, ledgerId = 2L, nowEpochMs = 5500L)
+        assertEquals(1, extracted.tombstones.size)
+        assertEquals("88", extracted.tombstones.first().entityKey)
+
+        // Remote room has a tombstone for id=1 (different user's deleted room tx) AND a new member+tx colliding with local id=1 / id=50
+        val remoteRoom = BackupSnapshot(
+            exportedAtEpochMs = 6000L,
+            accounts = emptyList(),
+            categories = DefaultSeedData.defaultCategories(),
+            budgets = emptyList(),
+            transactions = listOf(
+                Transaction(
+                    id = 50L,
+                    ledgerId = 2L,
+                    type = TransactionType.EXPENSE,
+                    amountCents = 4_000L,
+                    categoryId = 1L,
+                    accountId = 1L,
+                    occurredAtEpochMs = 3000L,
+                    note = "室友共享",
+                    paidByMemberId = 1L,
+                    splits = listOf(TransactionSplit(memberId = 1L, amountCents = 4_000L)),
+                    createdAtEpochMs = 3000L,
+                    updatedAtEpochMs = 3000L
+                )
+            ),
+            ledgers = listOf(sharedLedger),
+            ledgerMembers = listOf(LedgerMember(id = 1L, ledgerId = 2L, name = "Bob", createdAtEpochMs = 2500L, updatedAtEpochMs = 2500L)),
+            tombstones = listOf(SyncTombstone(SyncEntityType.TRANSACTION, "1", deletedAtEpochMs = 5000L))
+        )
+
+        val merged = SharedLedgerCalculator.mergeSharedLedgerSnapshot(localFull, remoteRoom, ledgerId = 2L, nowEpochMs = 7000L).mergedSnapshot
+        // Private ledger 1 tx with id=1 MUST survive remote room's tombstone for id=1!
+        assertTrue(merged.transactions.any { it.id == 1L && it.ledgerId == 1L && it.note == "私密记录" })
+        // Both colliding shared txs and both colliding members preserved, and Bob's tx paidByMemberId points to Bob's remapped ID
+        assertEquals(2, merged.transactions.count { it.ledgerId == 2L })
+        assertEquals(2, merged.ledgerMembers.count { it.ledgerId == 2L })
+        val bob = merged.ledgerMembers.first { it.name == "Bob" }
+        val bobTx = merged.transactions.first { it.note == "室友共享" }
+        assertEquals(bob.id, bobTx.paidByMemberId)
+        assertEquals(bob.id, bobTx.splits.first().memberId)
+        // Account 1 balance reconciled with newly added 4_000L expense
+        val origAcc1Bal = localFull.accounts.first { it.id == 1L }.balanceCents
+        val newAcc1Bal = merged.accounts.first { it.id == 1L }.balanceCents
+        assertEquals(origAcc1Bal - 4_000L, newAcc1Bal)
+    }
 }
