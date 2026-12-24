@@ -62,6 +62,7 @@ import com.saifu.domain.model.Account
 import com.saifu.domain.model.Category
 import com.saifu.domain.model.InstallmentPlan
 import com.saifu.domain.model.InstallmentStatus
+import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.MoneyFormatter
 import java.time.LocalDate
 
@@ -332,8 +333,8 @@ private fun InstallmentPlanCard(
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    "总本金 ${MoneyFormatter.formatCents(plan.totalPrincipalCents)}" +
-                        if (plan.feePerPeriodCents > 0L) " · 费 ${MoneyFormatter.formatCompact(plan.feePerPeriodCents)}/期" else " · 免息",
+                    "总本金 ${CurrencyConverter.formatCents(plan.totalPrincipalCents, item.currencyCode)}" +
+                        if (plan.feePerPeriodCents > 0L) " · 费 ${CurrencyConverter.formatCents(plan.feePerPeriodCents, item.currencyCode)}/期" else " · 免息",
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.subtleText
                 )
@@ -360,7 +361,7 @@ private fun InstallmentPlanCard(
                         color = colors.subtleText
                     )
                     Text(
-                        text = "本期应还 ${MoneyFormatter.formatCents(item.nextPeriodTotalCents)}",
+                        text = "本期应还 ${CurrencyConverter.formatCents(item.nextPeriodTotalCents, item.currencyCode)}",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.expense,
                         fontWeight = FontWeight.SemiBold

@@ -159,19 +159,30 @@ class MainActivity : FragmentActivity() {
                     } else {
                         val quickAddType by pendingQuickAddType.collectAsStateWithLifecycle()
                         val openRoute by pendingOpenRoute.collectAsStateWithLifecycle()
+                        val showLockScreen = isLocked && prefs.enabled && !prefs.pinHash.isNullOrBlank()
                         Box(modifier = Modifier.fillMaxSize()) {
-                            SaifuAppRoot(
-                                container = container,
-                                pendingQuickAddType = quickAddType,
-                                onConsumeQuickAdd = { pendingQuickAddType.value = null },
-                                pendingOpenRoute = openRoute,
-                                onConsumeOpenRoute = { pendingOpenRoute.value = null }
-                            )
-                            if (isLocked && prefs.enabled && !prefs.pinHash.isNullOrBlank()) {
+                            if (showLockScreen) {
                                 AppLockScreen(
                                     pinHash = prefs.pinHash,
                                     biometricEnabled = prefs.biometricEnabled,
+                                    appLockController = container.appLockController,
+                                    onUpgradePinHash = { upgradedHash ->
+                                        lifecycleScope.launch {
+                                            container.themePreferences.setAppLock(
+                                                enabled = true,
+                                                pinHash = upgradedHash
+                                            )
+                                        }
+                                    },
                                     onUnlocked = { container.appLockController.unlock() }
+                                )
+                            } else {
+                                SaifuAppRoot(
+                                    container = container,
+                                    pendingQuickAddType = quickAddType,
+                                    onConsumeQuickAdd = { pendingQuickAddType.value = null },
+                                    pendingOpenRoute = openRoute,
+                                    onConsumeOpenRoute = { pendingOpenRoute.value = null }
                                 )
                             }
                         }

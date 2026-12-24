@@ -23,6 +23,7 @@ import com.saifu.domain.usecase.CreditCardCalculator
 import com.saifu.domain.usecase.InstallmentCalculator
 import com.saifu.domain.usecase.LedgerAnalytics
 import com.saifu.domain.usecase.RecurringScheduleCalculator
+import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.PinSecurityHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -383,7 +384,8 @@ data class InstallmentPlanDisplay(
     val nextPeriodTotalCents: Long,
     val remainingPeriods: Int,
     val remainingPrincipalCents: Long,
-    val remainingTotalWithFeesCents: Long
+    val remainingTotalWithFeesCents: Long,
+    val currencyCode: String = CurrencyConverter.DEFAULT_CURRENCY
 )
 
 data class InstallmentsUiState(
@@ -407,16 +409,19 @@ class InstallmentsViewModel(
         repository.observeInstallmentPlans(),
         repository.observeAccounts(includeArchived = true),
         repository.observeCategories(includeArchived = true),
+        repository.observeCurrencyRates(),
         messageFlow
-    ) { plans, accs, cats, msg ->
+    ) { plans, accs, cats, rates, msg ->
         val accMap = accs.associateBy { it.id }
         val catMap = cats.associateBy { it.id }
+        val rateMap = rates.associateBy { it.currencyCode.uppercase() }
         val display = plans.map { plan ->
             val cat = catMap[plan.categoryId]
             val parent = cat?.parentId?.let { catMap[it] }
             val catName = if (parent != null) "${parent.name} · ${cat.name}" else cat?.name ?: "未分类"
             val nextPeriod = InstallmentCalculator.nextPeriodNumber(plan)
             val nextTotal = nextPeriod?.let { InstallmentCalculator.periodTotalCents(plan, it) } ?: 0L
+            val planCurrency = accMap[plan.accountId]?.currencyCode ?: CurrencyConverter.DEFAULT_CURRENCY
             InstallmentPlanDisplay(
                 plan = plan,
                 accountName = accMap[plan.accountId]?.name ?: "未知账户",
@@ -425,13 +430,14 @@ class InstallmentsViewModel(
                 nextPeriodTotalCents = nextTotal,
                 remainingPeriods = InstallmentCalculator.remainingPeriods(plan),
                 remainingPrincipalCents = InstallmentCalculator.remainingPrincipalCents(plan),
-                remainingTotalWithFeesCents = InstallmentCalculator.remainingTotalWithFeesCents(plan)
+                remainingTotalWithFeesCents = InstallmentCalculator.remainingTotalWithFeesCents(plan),
+                currencyCode = planCurrency
             )
         }
         val activeAccs = accs.filter { !it.isArchived }
             .sortedByDescending { it.type == AccountType.CREDIT_CARD }
         InstallmentsUiState(
-            summary = InstallmentCalculator.summarize(plans),
+            summary = InstallmentCalculator.summarize(plans, accMap, rateMap),
             plans = display,
             activeAccounts = activeAccs,
             expenseCategories = cats.filter { !it.isArchived && it.type == CategoryType.EXPENSE },

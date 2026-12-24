@@ -72,7 +72,8 @@ class SaifuPaymentNotificationListenerService : NotificationListenerService() {
                     suggestedAccountName = parsed.suggestedAccountName,
                     note = parsed.note,
                     capturedAtEpochMs = nowMs,
-                    dedupKey = parsed.dedupKey
+                    dedupKey = parsed.dedupKey,
+                    currencyCode = parsed.currencyCode
                 )
 
                 val enqueued = container.autoBookkeepingStore.enqueue(capture)

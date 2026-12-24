@@ -15,6 +15,7 @@ import com.saifu.android.MainActivity
 import com.saifu.android.R
 import com.saifu.domain.model.PendingAutoCapture
 import com.saifu.domain.model.TransactionType
+import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.MoneyFormatter
 
 object SaifuNotificationHelper {
@@ -104,7 +105,7 @@ object SaifuNotificationHelper {
 
     fun showAutoCaptureReady(context: Context, capture: PendingAutoCapture) {
         val typeLabel = if (capture.type == TransactionType.INCOME) "收入" else "支出"
-        val amountText = MoneyFormatter.formatCents(capture.amountCents)
+        val amountText = CurrencyConverter.formatCents(capture.amountCents, capture.currencyCode)
         val detail = buildString {
             append("${capture.sourceLabel} · $typeLabel $amountText")
             if (capture.note.isNotBlank()) append("（${capture.note}）")

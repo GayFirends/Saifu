@@ -31,8 +31,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,15 +44,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
+import com.saifu.android.system.AppLockController
 import com.saifu.android.system.BiometricAuthHelper
 import com.saifu.android.ui.theme.LocalSaifuColors
 import com.saifu.domain.util.PinSecurityHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AppLockScreen(
     pinHash: String?,
     biometricEnabled: Boolean,
-    onUnlocked: () -> Unit
+    onUnlocked: () -> Unit,
+    appLockController: AppLockController? = null,
+    onUpgradePinHash: ((String) -> Unit)? = null
 ) {
     // Prevent hardware/gesture back from bypassing the lock screen
     BackHandler(enabled = true) {}
@@ -60,9 +69,49 @@ fun AppLockScreen(
     val biometricAvailable = remember(context) { BiometricAuthHelper.isBiometricAvailable(context) }
     val canUseBiometric = biometricEnabled && biometricAvailable && activity != null
     val colors = LocalSaifuColors.current
+    val scope = rememberCoroutineScope()
 
     var pin by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
+    var lockoutSeconds by remember {
+        mutableLongStateOf(appLockController?.remainingLockoutSeconds() ?: 0L)
+    }
+
+    LaunchedEffect(lockoutSeconds) {
+        if (lockoutSeconds > 0L) {
+            delay(1_000L)
+            lockoutSeconds = appLockController?.remainingLockoutSeconds()
+                ?: (lockoutSeconds - 1L).coerceAtLeast(0L)
+            if (lockoutSeconds == 0L) {
+                errorMessage = null
+            }
+        }
+    }
+
+    suspend fun handleSuccessfulPin(matchedPin: String) {
+        if (PinSecurityHelper.needsRehash(pinHash) && onUpgradePinHash != null) {
+            val upgraded = withContext(Dispatchers.Default) { PinSecurityHelper.hashPin(matchedPin) }
+            onUpgradePinHash(upgraded)
+        }
+        onUnlocked()
+    }
+
+    fun handleFailedAttempt() {
+        val cooldown = appLockController?.recordPinFailure() ?: 0L
+        pin = ""
+        if (cooldown > 0L) {
+            lockoutSeconds = cooldown
+            errorMessage = "PIN 多次错误，请 ${cooldown} 秒后重试"
+        } else {
+            val attempts = appLockController?.failedAttemptsCount() ?: 0
+            errorMessage = if (attempts >= 3) {
+                "PIN 密码错误（已失败 $attempts 次）"
+            } else {
+                "PIN 密码错误，请重试"
+            }
+        }
+    }
 
     fun launchBiometric() {
         val host = activity ?: return
@@ -75,31 +124,48 @@ fun AppLockScreen(
     }
 
     fun submitDigit(digit: String) {
+        if (lockoutSeconds > 0L || isVerifying) return
         if (pin.length >= PinSecurityHelper.MAX_PIN_LENGTH) return
-        val next = pin + digit
-        pin = next
+        pin += digit
         errorMessage = null
+    }
 
-        if (next.length >= PinSecurityHelper.MIN_PIN_LENGTH && PinSecurityHelper.verifyPin(next, pinHash)) {
-            onUnlocked()
-            return
+    // Automatically check PIN asynchronously on Dispatchers.Default when length >= MIN_PIN_LENGTH;
+    // LaunchedEffect(pin) automatically cancels prior checks if the user continues typing quickly.
+    LaunchedEffect(pin, pinHash) {
+        if (pin.length < PinSecurityHelper.MIN_PIN_LENGTH || lockoutSeconds > 0L) return@LaunchedEffect
+        val candidate = pin
+        val matched = withContext(Dispatchers.Default) {
+            PinSecurityHelper.verifyPin(candidate, pinHash)
         }
-        if (next.length == PinSecurityHelper.MAX_PIN_LENGTH) {
-            errorMessage = "PIN 密码错误，请重试"
-            pin = ""
+        if (matched) {
+            handleSuccessfulPin(candidate)
+        } else if (candidate.length == PinSecurityHelper.MAX_PIN_LENGTH) {
+            handleFailedAttempt()
         }
     }
 
     fun verifyCurrentPin() {
+        if (lockoutSeconds > 0L || isVerifying) return
         if (pin.length < PinSecurityHelper.MIN_PIN_LENGTH) {
             errorMessage = "请输入至少 ${PinSecurityHelper.MIN_PIN_LENGTH} 位 PIN 密码"
             return
         }
-        if (PinSecurityHelper.verifyPin(pin, pinHash)) {
-            onUnlocked()
-        } else {
-            errorMessage = "PIN 密码错误，请重试"
-            pin = ""
+        val candidate = pin
+        scope.launch {
+            isVerifying = true
+            try {
+                val matched = withContext(Dispatchers.Default) {
+                    PinSecurityHelper.verifyPin(candidate, pinHash)
+                }
+                if (matched) {
+                    handleSuccessfulPin(candidate)
+                } else {
+                    handleFailedAttempt()
+                }
+            } finally {
+                isVerifying = false
+            }
         }
     }
 
@@ -182,18 +248,23 @@ fun AppLockScreen(
                     modifier = Modifier.height(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (errorMessage != null) {
+                    val displayError = when {
+                        lockoutSeconds > 0L -> "PIN 多次错误，请 ${lockoutSeconds} 秒后重试"
+                        else -> errorMessage
+                    }
+                    if (displayError != null) {
                         Text(
-                            text = errorMessage!!,
+                            text = displayError,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
                     }
                 }
 
-                if (pin.length in PinSecurityHelper.MIN_PIN_LENGTH until PinSecurityHelper.MAX_PIN_LENGTH) {
+                if (lockoutSeconds == 0L && pin.length in PinSecurityHelper.MIN_PIN_LENGTH until PinSecurityHelper.MAX_PIN_LENGTH) {
                     FilledTonalButton(
                         onClick = { verifyCurrentPin() },
+                        enabled = !isVerifying,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("确认解锁")

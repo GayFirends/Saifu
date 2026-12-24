@@ -662,7 +662,8 @@ data class PendingAutoCapture(
     val suggestedAccountName: String = "",
     val note: String = "",
     val capturedAtEpochMs: Long,
-    val dedupKey: String
+    val dedupKey: String,
+    val currencyCode: String = "CNY"
 )
 
 // MARK: - Phase 5 Models (Savings Goals, Shared Ledgers, Online FX, E2EE Envelope)

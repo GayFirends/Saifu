@@ -833,6 +833,130 @@ class BookkeepingFlowViewModelTest {
         assertEquals("买车基金", fakeRepo.savingsGoals.value.first().name)
         langJob.cancel()
     }
+
+    @Test
+    fun `app lock controller uses monotonic clock for grace window and enforces escalating PIN lockout`() {
+        var fakeElapsedMs = 1_000L
+        val controller = AppLockController(elapsedRealtimeProvider = { fakeElapsedMs })
+
+        controller.handleColdStartIfNeeded(lockEnabled = true, hasPin = true)
+        assertTrue(controller.isLocked.value)
+
+        // Escalating PIN brute-force throttling: 4 failures -> 0s, 5th -> 30s, 10th -> 120s, 15th -> 300s
+        repeat(4) { assertEquals(0L, controller.recordPinFailure()) }
+        assertEquals(0L, controller.remainingLockoutSeconds())
+        assertEquals(30L, controller.recordPinFailure())
+        assertEquals(30L, controller.remainingLockoutSeconds())
+        fakeElapsedMs += 30_000L
+        assertEquals(0L, controller.remainingLockoutSeconds())
+
+        repeat(4) { controller.recordPinFailure() } // attempts 6..9
+        assertEquals(120L, controller.recordPinFailure()) // 10th
+        assertEquals(120L, controller.remainingLockoutSeconds())
+        fakeElapsedMs += 120_000L
+        assertEquals(0L, controller.remainingLockoutSeconds())
+
+        repeat(4) { controller.recordPinFailure() } // attempts 11..14
+        assertEquals(300L, controller.recordPinFailure()) // 15th
+        assertEquals(300L, controller.remainingLockoutSeconds())
+
+        // Unlock resets failed attempts & lockout
+        controller.unlock()
+        assertFalse(controller.isLocked.value)
+        assertEquals(0, controller.failedAttemptsCount())
+        assertEquals(0L, controller.remainingLockoutSeconds())
+
+        // Monotonic background grace period (< 10s stays unlocked, >= 10s relocks)
+        controller.onActivityStopped()
+        fakeElapsedMs += 5_000L
+        controller.onActivityStarted(lockEnabled = true, hasPin = true)
+        assertFalse(controller.isLocked.value)
+
+        controller.onActivityStopped()
+        fakeElapsedMs += 10_000L
+        controller.onActivityStarted(lockEnabled = true, hasPin = true)
+        assertTrue(controller.isLocked.value)
+    }
+
+    @Test
+    fun `AddEditTransactionViewModel preserves archived category and account on edit and clears stale shared splits on type switch`() = runTest {
+        fakeRepo.ensureDefaultSeedData(1_000L)
+        val archivedCatId = fakeRepo.upsertCategory(
+            Category(
+                name = "旧差旅分类",
+                type = com.saifu.domain.model.CategoryType.EXPENSE,
+                iconKey = "briefcase",
+                colorHex = "#64748B",
+                isArchived = true
+            )
+        )
+        val archivedAccId = fakeRepo.upsertAccount(
+            Account(name = "旧银行卡", type = com.saifu.domain.model.AccountType.DEBIT_CARD, balanceCents = 50_000L, isArchived = true)
+        )
+        val txId = fakeRepo.addTransaction(
+            Transaction(
+                type = TransactionType.EXPENSE,
+                amountCents = 12_300L,
+                categoryId = archivedCatId,
+                accountId = archivedAccId,
+                occurredAtEpochMs = 1_797_681_600_000L,
+                note = "历史账单"
+            )
+        )
+
+        val editVm = AddEditTransactionViewModel(
+            repository = fakeRepo,
+            editTransactionId = txId,
+            presetType = null,
+            presetDateEpochMs = null
+        )
+        val collectJob = backgroundScope.launch { editVm.uiState.collect {} }
+        advanceUntilIdle()
+
+        assertEquals(archivedCatId, editVm.uiState.value.selectedCategoryId)
+        assertEquals(archivedAccId, editVm.uiState.value.selectedAccountId)
+        assertTrue(editVm.uiState.value.activeCategories.any { it.id == archivedCatId })
+        assertTrue(editVm.uiState.value.activeAccounts.any { it.id == archivedAccId })
+        collectJob.cancel()
+
+        // Shared ledger stale splits test: switching EXPENSE -> INCOME clears splits & paidByMemberId
+        val sharedLedgerId = fakeRepo.upsertLedger(Ledger(name = "室友账本", isShared = true))
+        val m1 = fakeRepo.upsertLedgerMember(LedgerMember(ledgerId = sharedLedgerId, name = "Alice", isOwner = true))
+        val m2 = fakeRepo.upsertLedgerMember(LedgerMember(ledgerId = sharedLedgerId, name = "Bob"))
+
+        val addVm = AddEditTransactionViewModel(
+            repository = fakeRepo,
+            editTransactionId = null,
+            presetType = TransactionType.EXPENSE,
+            presetDateEpochMs = 1_797_681_600_000L,
+            activeLedgerId = sharedLedgerId
+        )
+        val addJob = backgroundScope.launch { addVm.uiState.collect {} }
+        advanceUntilIdle()
+
+        "100".forEach { addVm.onDigit(it) }
+        addVm.setSharedSplits(
+            paidByMemberId = m1,
+            splitMethod = SplitMethod.EXACT,
+            splits = listOf(TransactionSplit(m1, 6_000L), TransactionSplit(m2, 4_000L))
+        )
+        assertEquals(2, addVm.uiState.value.splits.size)
+
+        addVm.selectType(TransactionType.INCOME)
+        assertTrue(addVm.uiState.value.splits.isEmpty())
+        assertNull(addVm.uiState.value.paidByMemberId)
+        assertNull(addVm.uiState.value.splitMethod)
+
+        var saved = false
+        addVm.save(continueAdding = false) { saved = true }
+        advanceUntilIdle()
+        assertTrue(saved)
+        val savedIncome = fakeRepo.transactions.value.last()
+        assertEquals(TransactionType.INCOME, savedIncome.type)
+        assertTrue(savedIncome.splits.isEmpty())
+        assertNull(savedIncome.paidByMemberId)
+        addJob.cancel()
+    }
 }
 
 private class FakeSaifuRepository : SaifuRepository {

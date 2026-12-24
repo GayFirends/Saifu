@@ -81,6 +81,7 @@ import com.saifu.domain.model.PendingAutoCapture
 import com.saifu.domain.model.QuickCaptureSource
 import com.saifu.domain.model.TransactionType
 import com.saifu.domain.usecase.QuickBookkeepingParser
+import com.saifu.domain.util.CurrencyConverter
 import com.saifu.domain.util.MoneyFormatter
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -481,7 +482,7 @@ private fun PendingCaptureCard(
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
-                    text = "$signPrefix${MoneyFormatter.formatCents(capture.amountCents)}",
+                    text = "$signPrefix${CurrencyConverter.formatCents(capture.amountCents, capture.currencyCode)}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = amountColor

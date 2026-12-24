@@ -98,7 +98,8 @@ class AutoBookkeepingViewModel(
         amountCents: Long = capture.amountCents,
         categoryId: Long? = capture.suggestedCategoryId,
         accountId: Long? = capture.suggestedAccountId,
-        note: String = capture.note
+        note: String = capture.note,
+        currencyCode: String = capture.currencyCode
     ) {
         viewModelScope.launch {
             val state = uiState.value
@@ -122,12 +123,13 @@ class AutoBookkeepingViewModel(
                     }
                 }?.id
 
+            val effectiveCurrency = currencyCode.trim().uppercase().ifBlank { resolvedAccount.currencyCode }
             val nowMs = System.currentTimeMillis()
             val tx = Transaction(
                 ledgerId = state.activeLedgerId,
                 type = type,
                 amountCents = amountCents,
-                currencyCode = resolvedAccount.currencyCode,
+                currencyCode = effectiveCurrency,
                 categoryId = resolvedCategoryId,
                 accountId = resolvedAccount.id,
                 occurredAtEpochMs = capture.capturedAtEpochMs,
@@ -140,7 +142,8 @@ class AutoBookkeepingViewModel(
                 repository.addTransaction(tx)
                 store.remove(capture.id)
             }.onSuccess {
-                statusMessage.value = "已入账：${MoneyFormatter.formatCents(amountCents)}（${note.ifBlank { capture.sourceLabel }}）"
+                val formatted = CurrencyConverter.formatCents(amountCents, effectiveCurrency)
+                statusMessage.value = "已入账：$formatted（${note.ifBlank { capture.sourceLabel }}）"
             }.onFailure { err ->
                 statusMessage.value = "入账失败：${err.message}"
             }
@@ -186,10 +189,11 @@ class AutoBookkeepingViewModel(
             suggestedAccountName = parsed.suggestedAccountName,
             note = parsed.note,
             capturedAtEpochMs = nowMs,
-            dedupKey = "${parsed.dedupKey}_${nowMs % 10000}"
+            dedupKey = "${parsed.dedupKey}_${nowMs % 10000}",
+            currencyCode = parsed.currencyCode
         )
         store.enqueue(capture)
-        statusMessage.value = "已模拟捕获：${parsed.sourceLabel} ${MoneyFormatter.formatCents(parsed.amountCents)}"
+        statusMessage.value = "已模拟捕获：${parsed.sourceLabel} ${CurrencyConverter.formatCents(parsed.amountCents, parsed.currencyCode)}"
     }
 
     fun parseQuickPhrase(
@@ -240,7 +244,8 @@ class AutoBookkeepingViewModel(
             suggestedAccountName = parsed.suggestedAccountName,
             note = (parsed.note + tagHint).trim(),
             capturedAtEpochMs = parsed.occurredAtEpochMs ?: nowMs,
-            dedupKey = "${parsed.dedupKey}_${nowMs % 10000}"
+            dedupKey = "${parsed.dedupKey}_${nowMs % 10000}",
+            currencyCode = parsed.currencyCode
         )
         store.enqueue(capture)
         statusMessage.value = "已解析到待确认列表：${CurrencyConverter.formatCents(parsed.amountCents, parsed.currencyCode)}"

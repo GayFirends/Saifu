@@ -333,19 +333,39 @@ class AddEditTransactionViewModel(
     )
     val uiState: StateFlow<AddEditUiState> = _uiState.asStateFlow()
 
+    private val preservedEditIds = MutableStateFlow<Triple<Long?, Long?, Long?>>(Triple(null, null, null))
+    private var existingLoaded: Boolean = editTransactionId == null
+
     init {
         viewModelScope.launch {
             repository.ensureDefaultSeedData(System.currentTimeMillis())
 
-            // Observe active categories, accounts, tags & currencies so newly added items appear immediately
+            // Load existing transaction first in edit mode so archived category/account IDs are preserved
+            if (editTransactionId != null) {
+                reloadExistingTransaction(editTransactionId)
+                existingLoaded = true
+            }
+
+            // Observe categories, accounts, tags & currencies (including archived so edited records keep their references)
             launch {
                 combine(
-                    repository.observeCategories(includeArchived = false),
-                    repository.observeAccounts(includeArchived = false),
+                    repository.observeCategories(includeArchived = true),
+                    repository.observeAccounts(includeArchived = true),
                     repository.observeTags(includeArchived = false),
-                    repository.observeCurrencyRates()
-                ) { cats, accs, tags, rates ->
-                    AddEditRefData(cats, accs, tags, rates)
+                    repository.observeCurrencyRates(),
+                    preservedEditIds
+                ) { allCats, allAccs, tags, rates, preserved ->
+                    val (preservedCatId, preservedAccId, preservedToAccId) = preserved
+                    val preservedParentCatId = preservedCatId?.let { cid ->
+                        allCats.firstOrNull { it.id == cid }?.parentId
+                    }
+                    val visibleCats = allCats.filter { cat ->
+                        !cat.isArchived || cat.id == preservedCatId || cat.id == preservedParentCatId
+                    }
+                    val visibleAccs = allAccs.filter { acc ->
+                        !acc.isArchived || acc.id == preservedAccId || acc.id == preservedToAccId
+                    }
+                    AddEditRefData(visibleCats, visibleAccs, tags, rates)
                 }.collect { (cats, accs, tags, rates) ->
                     _uiState.update { state ->
                         val matchingCats = when (state.type) {
@@ -355,12 +375,23 @@ class AddEditTransactionViewModel(
                                 cats.filter { it.type == CategoryType.INCOME }
                             TransactionType.TRANSFER -> emptyList()
                         }
-                        val topLevelFirst = matchingCats.firstOrNull { it.parentId == null } ?: matchingCats.firstOrNull()
-                        val defaultCatId = state.selectedCategoryId
-                            ?.takeIf { id -> matchingCats.any { it.id == id } }
-                            ?: topLevelFirst?.id
-                        val defaultAccId = state.selectedAccountId ?: accs.firstOrNull()?.id
+                        val topLevelFirst = matchingCats.firstOrNull { !it.isArchived && it.parentId == null }
+                            ?: matchingCats.firstOrNull { !it.isArchived }
+                            ?: matchingCats.firstOrNull()
+                        val defaultCatId = if (editTransactionId != null && !existingLoaded) {
+                            state.selectedCategoryId
+                        } else {
+                            state.selectedCategoryId
+                                ?.takeIf { id -> matchingCats.any { it.id == id } }
+                                ?: topLevelFirst?.id
+                        }
+                        val defaultAccId = state.selectedAccountId
+                            ?.takeIf { id -> accs.any { it.id == id } }
+                            ?: accs.firstOrNull { !it.isArchived }?.id
+                            ?: accs.firstOrNull()?.id
                         val defaultToAccId = state.selectedToAccountId
+                            ?.takeIf { id -> accs.any { it.id == id } }
+                            ?: accs.firstOrNull { !it.isArchived && it.id != defaultAccId }?.id
                             ?: accs.firstOrNull { it.id != defaultAccId }?.id
                         state.copy(
                             activeCategories = cats,
@@ -391,24 +422,34 @@ class AddEditTransactionViewModel(
                         val defaultPayer = state.paidByMemberId
                             ?.takeIf { id -> members.any { it.id == id } }
                             ?: if (isShared) members.firstOrNull()?.id else null
+                        val validMemberIds = members.map { it.id }.toSet()
+                        val filteredSplits = if (isShared) {
+                            state.splits.filter { it.memberId in validMemberIds }
+                        } else {
+                            emptyList()
+                        }
                         state.copy(
                             isSharedLedger = isShared,
                             ledgerMembers = members,
                             paidByMemberId = defaultPayer,
-                            splitMethod = if (isShared) (state.splitMethod ?: SplitMethod.EQUAL) else null
+                            splitMethod = if (isShared && state.type == TransactionType.EXPENSE) {
+                                state.splitMethod ?: SplitMethod.EQUAL
+                            } else if (isShared && state.isEditMode && state.type == TransactionType.TRANSFER && filteredSplits.isNotEmpty()) {
+                                state.splitMethod
+                            } else {
+                                null
+                            },
+                            splits = filteredSplits
                         )
                     }
                 }
-            }
-
-            if (editTransactionId != null) {
-                reloadExistingTransaction(editTransactionId)
             }
         }
     }
 
     private suspend fun reloadExistingTransaction(id: Long) {
         val existing = repository.getTransactionById(id) ?: return
+        preservedEditIds.value = Triple(existing.categoryId, existing.accountId, existing.toAccountId)
         val offsets = if (existing.type == TransactionType.EXPENSE) {
             repository.getLinkedRefunds(existing.id)
         } else {
@@ -492,11 +533,19 @@ class AddEditTransactionViewModel(
             } else {
                 ReimbursementStatus.NONE
             }
+            val keepSharedSplits = state.isSharedLedger && type == TransactionType.EXPENSE
             state.copy(
                 type = type,
                 selectedCategoryId = nextCatId,
                 selectedToAccountId = nextToAcc,
                 reimbursementStatus = nextReimb,
+                paidByMemberId = if (keepSharedSplits) {
+                    state.paidByMemberId ?: state.ledgerMembers.firstOrNull()?.id
+                } else {
+                    null
+                },
+                splitMethod = if (keepSharedSplits) (state.splitMethod ?: SplitMethod.EQUAL) else null,
+                splits = if (keepSharedSplits) state.splits else emptyList(),
                 errorMessage = null
             )
         }
@@ -607,7 +656,8 @@ class AddEditTransactionViewModel(
                     note = note.trim()
                 )
                 reloadExistingTransaction(origId)
-                _uiState.update { it.copy(statusMessage = "已记录退款 ${MoneyFormatter.formatCents(amountCents)}", errorMessage = null) }
+                val formatted = CurrencyConverter.formatCents(amountCents, _uiState.value.currencyCode)
+                _uiState.update { it.copy(statusMessage = "已记录退款 $formatted", errorMessage = null) }
                 onSuccess()
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "记录退款失败") }
@@ -633,7 +683,8 @@ class AddEditTransactionViewModel(
                     note = note.trim()
                 )
                 reloadExistingTransaction(origId)
-                _uiState.update { it.copy(statusMessage = "已确认报销入账 ${MoneyFormatter.formatCents(amountCents)}", errorMessage = null) }
+                val formatted = CurrencyConverter.formatCents(amountCents, _uiState.value.currencyCode)
+                _uiState.update { it.copy(statusMessage = "已确认报销入账 $formatted", errorMessage = null) }
                 onSuccess()
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "报销入账失败") }
@@ -764,10 +815,17 @@ class AddEditTransactionViewModel(
                     }
                 }
             }
-        } else {
+        } else if (state.isSharedLedger && state.isEditMode && state.type == TransactionType.TRANSFER &&
+            state.paidByMemberId != null && state.splits.isNotEmpty()
+        ) {
+            // Preserve existing shared-ledger settlement transfer metadata when editing
             effectivePaidBy = state.paidByMemberId
             effectiveSplitMethod = state.splitMethod
             effectiveSplits = state.splits
+        } else {
+            effectivePaidBy = null
+            effectiveSplitMethod = null
+            effectiveSplits = emptyList()
         }
         val tx = Transaction(
             id = state.transactionId ?: 0L,
@@ -819,6 +877,7 @@ class AddEditTransactionViewModel(
                                 selectedTagIds = emptyList(),
                                 attachmentPaths = emptyList(),
                                 reimbursementStatus = ReimbursementStatus.NONE,
+                                splits = emptyList(),
                                 occurredAtEpochMs = System.currentTimeMillis(),
                                 isSaving = false,
                                 errorMessage = null
